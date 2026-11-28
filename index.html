@@ -165,8 +165,20 @@ dialog h2{margin:0 0 10px;font-size:22px}
    </section>
 
    <section class="pane" data-pane="flaechen" hidden>
-    <h2>Flächen markieren</h2>
-    <p id="surfHelp">Für jede Fläche die 4 Punkte auf die Ecken ziehen und die echten Maße eintragen. Die Maße bestimmen die Fliesengröße im Bild.</p>
+    <h2>Flächen</h2>
+    <p id="surfHelp"></p>
+    <div id="autoBox" hidden>
+     <div class="row">
+      <label class="field">Raumbreite cm<input class="mini" type="number" id="dimW" min="50" max="3000" inputmode="decimal"></label>
+      <label class="field">Raumtiefe cm<input class="mini" type="number" id="dimD" min="50" max="3000" inputmode="decimal"></label>
+      <label class="field">Raumhöhe cm<input class="mini" type="number" id="dimH" min="50" max="3000" inputmode="decimal"></label>
+     </div>
+     <p class="note" id="autoInfo"></p>
+     <p class="note">Die vorgeschlagenen Maße sind geschätzt. Mit den echten Maßen passt sich das Fliesenbild an: Ein Raum mit 3 × 10 m wirkt dann auch lang.</p>
+     <div class="row"><button class="btn" id="redoAuto">Neu erkennen</button><button class="btn" id="toManual">Von Hand markieren</button></div>
+    </div>
+    <button class="btn primary" id="autoBtn" hidden style="width:100%;margin-bottom:10px">Automatisch erkennen (KI)</button>
+    <div id="manualBox">
     <div class="list" id="surfList"></div>
     <div class="row" style="margin-top:10px">
      <button class="btn" id="addFloor">+ Boden</button>
@@ -174,6 +186,7 @@ dialog h2{margin:0 0 10px;font-size:22px}
      <button class="btn" id="addHole">+ Aussparung</button>
     </div>
     <p class="note">Aussparung = Stelle ohne Fliesen, z. B. Fenster, Tür, Heizkörper oder ein Möbel auf dem Foto. Punkte ziehen, mit „Punkt +“ genauer machen.</p>
+    </div>
    </section>
 
    <section class="pane" data-pane="fliesen" hidden>
@@ -222,7 +235,7 @@ dialog h2{margin:0 0 10px;font-size:22px}
     <h3>Varianten vergleichen</h3>
     <div class="mats" id="vars"></div>
     <button class="btn" id="addVar" style="margin-top:8px">Diese Variante merken</button>
-    <p class="note">„An Kunden senden“ öffnet das Teilen-Menü des Tablets (z. B. WhatsApp) mit Bild und Text. Mengen ohne Abzug von Fenstern und Türen, Verschnitt pauschal 10 %, bei Fischgrät 15 %. Ersetzt kein Aufmaß. Farben am Bildschirm können vom Original abweichen.</p>
+    <p class="note">„An Kunden senden“ öffnet das Teilen-Menü des Tablets (z. B. WhatsApp) mit Bild und Text. Mengen ohne Abzug von Fenstern und Türen, Verschnitt immer 15 %. Ersetzt kein Aufmaß. Farben am Bildschirm können vom Original abweichen.</p>
    </section>
   </div>
  </aside>
@@ -258,7 +271,7 @@ dialog h2{margin:0 0 10px;font-size:22px}
   <h2>Kurzanleitung</h2>
   <ol>
    <li><b>Neue Planung</b> oben antippen, dann Beispielbad wählen oder Kundenfoto laden.</li>
-   <li><b>Flächen</b> (nur bei Fotos): grüne Punkte auf die Ecken von Boden und Wand ziehen, echte Maße eintragen (beim Ziehen hilft die Lupe). Fenster, Tür und Möbel im Foto als Aussparung markieren.</li>
+   <li><b>Flächen</b> (nur bei Fotos): Boden und Wände werden automatisch erkannt. Echte Raummaße eintragen. Passt die Erkennung nicht, „Von Hand markieren“ und die Ecken selbst setzen.</li>
    <li><b>Fliesen</b>: Boden oder Wand wählen (auch durch Tippen ins Bild), dann Fliese, Format, Verlegung und Fuge.</li>
    <li><b>Möbel</b>: Modell wählen. Bei Fotos ins Bild ziehen, grüner Punkt = Größe.</li>
    <li><b>Ergebnis</b>: Vollbild zeigen, „Vorher“ gedrückt halten, dann „An Kunden senden“. Bis zu 3 Varianten merken und vergleichen.</li>
@@ -269,6 +282,7 @@ dialog h2{margin:0 0 10px;font-size:22px}
   <div class="row" style="justify-content:flex-end"><button class="btn primary" value="ok">Verstanden</button></div>
  </form>
 </dialog>
+<script src="ai.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

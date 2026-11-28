@@ -19,7 +19,8 @@ const MATS = [
   { id: 'uni-anthrazit', name: 'Uni anthrazit', fin: 'matt', cm: 150, fmt: [30, 60], v: .03 },
 ];
 MATS.forEach(m => { m.src = 'tex/' + m.id + '.webp'; m.thumb = m.src; });
-const FORMATS = [[30, 30], [30, 60], [60, 60], [60, 120], [120, 120], [120, 260], [20, 120], [15, 90], [10, 30], [7.5, 30]];
+const FORMATS = [[30, 30], [30, 60], [60, 60], [80, 80], [90, 90], [100, 100], [60, 120], [120, 120], [120, 280], [20, 120], [10, 20]];
+const WASTE = 1.15; // Verschnitt immer 15 %
 const PATTERNS = [['kreuz', 'Kreuzfuge'], ['halb', 'Halbverband'], ['drittel', 'Drittelverband'], ['fisch', 'Fischgrät']];
 const JW = [1.5, 2, 3, 5];
 const JC = [['weiß', '#efeee9'], ['silbergrau', '#c2c3c1'], ['zementgrau', '#8d8e8b'], ['anthrazit', '#4a4b4d'], ['schwarz', '#242425'], ['bahamabeige', '#c9bba1']];
@@ -42,7 +43,7 @@ const S = {
   },
   height: 'voll', light: .85,
   slots: { dusche: 'dusche-schwarz', waschtisch: 'waschtisch-eiche', spiegel: 'spiegel-led', wc: 'wc-weiss' },
-  items: [], selItem: null, variants: [],
+  items: [], selItem: null, variants: [], auto: null,
 };
 const DEFAULTS = JSON.parse(JSON.stringify({ t: S.t, height: S.height, light: S.light, slots: S.slots }));
 let SCENE = null, uid = 1;
@@ -180,6 +181,7 @@ function makePattern(st, surf) {
 /* ---------- Rendern ---------- */
 const maskCanvas = canvasOf(8, 8), mctx = maskCanvas.getContext('2d', { willReadFrequently: true });
 function surfacePoly(surf, scale) {
+  if (surf.Hm) { const m = surf.Hm; return { H: [m[0] * scale, m[1] * scale, m[2] * scale, m[3] * scale, m[4] * scale, m[5] * scale, m[6], m[7], m[8]], poly: surf.clip.map(([x, y]) => [x * scale, y * scale]) }; }
   const h = surf.kind === 'wand' && S.height !== 'voll' ? Math.min(surf.h, S.height) : surf.h;
   const H = homography([[0, 0], [surf.w, 0], [surf.w, surf.h], [0, surf.h]], surf.quad.map(([x, y]) => [x * scale, y * scale]));
   return { H, poly: [[0, 0], [surf.w, 0], [surf.w, h], [0, h]].map(p => apply(H, p)) };
@@ -199,6 +201,7 @@ function drawSurface(out, W, H, surf, scale) {
   mctx.fillStyle = '#000'; mctx.fill(); mctx.lineWidth = 1.2; mctx.strokeStyle = '#000'; mctx.stroke();
   mctx.globalCompositeOperation = 'destination-out';
   for (const hole of S.holes) { mctx.beginPath(); hole.pts.forEach(([x, y], i) => i ? mctx.lineTo(x * scale, y * scale) : mctx.moveTo(x * scale, y * scale)); mctx.closePath(); mctx.fill(); }
+  if (surf.alpha) { mctx.globalCompositeOperation = 'destination-in'; mctx.imageSmoothingQuality = 'high'; mctx.drawImage(surf.alpha, 0, 0, W, H); }
   mctx.globalCompositeOperation = 'source-over';
   const bw = x1 - x0, bh = y1 - y0, md = mctx.getImageData(x0, y0, bw, bh).data;
   const Hi = inv3(Hm), [a, b, c, d, e, f, g, h, i] = Hi;
@@ -274,7 +277,7 @@ function fitLight(md, bw, bh, x0, y0, scale, Hi, surf) {
     const abs = Array.from(res, Math.abs).sort((p, v) => p - v), sc = Math.max(.035, 1.5 * abs[n >> 1]);
     for (let k = 0; k < n; k++) { const t = res[k] / sc; w[k] = 1 / (1 + t * t); }
   }
-  const fv = rows.map(r => val(r, coef)).sort((p, v) => p - v), lo = fv[Math.floor(n * .02)], hi = fv[Math.min(n - 1, Math.floor(n * .98))];
+  const fv = rows.map(r => val(r, coef)).sort((p, v) => p - v), med = fv[n >> 1], lo = Math.max(fv[Math.floor(n * .02)], med - .45), hi = Math.min(fv[Math.min(n - 1, Math.floor(n * .98))], med + .3); // Lichtverlauf begrenzen, sonst entstehen dunkle Bänder
   let m = 0; for (const v of fv) m += Math.exp(Math.min(hi, Math.max(lo, v)));
   return { c: coef, lo, hi, mean: m / n };
 }
@@ -338,7 +341,9 @@ function drawOverlay() {
   ovl.replaceChildren();
   if (!S.photo) return;
   const r = 13 / disp, sw = 2 / disp;
-  if (S.step === 'flaechen') {
+  if (S.step === 'flaechen' && S.auto) {
+    for (const ln of BadAI.guides(S.auto.m, S.photo.width, S.photo.height)) { const horizon = ln[0][1] === ln[1][1] && ln[0][0] === 0; svgEl('line', { x1: ln[0][0], y1: ln[0][1], x2: ln[1][0], y2: ln[1][1], stroke: horizon ? 'rgba(255,255,255,.45)' : '#00a86b', 'stroke-width': (horizon ? 1 : 3) / disp, 'stroke-dasharray': horizon ? `${6 / disp} ${6 / disp}` : '' }); }
+  } else if (S.step === 'flaechen') {
     for (const s of S.surfaces) {
       const sel = S.sel === s.id;
       svgEl('polygon', { points: s.quad.map(p => p.join(',')).join(' '), fill: sel ? 'rgba(0,168,107,.16)' : 'rgba(255,255,255,.06)', stroke: sel ? '#00a86b' : '#fff', 'stroke-width': sel ? sw * 1.4 : sw, 'stroke-dasharray': sel ? '' : `${6 / disp} ${5 / disp}`, 'vector-effect': 'none' });
@@ -369,6 +374,7 @@ ovl.addEventListener('pointerdown', ev => {
   if (!S.photo) return;
   const [x, y] = toPhoto(ev), r = (ev.pointerType === 'touch' ? 34 : 22) / disp;
   if (S.step === 'flaechen') {
+    if (S.auto) return;
     const target = S.surfaces.find(s => s.id === S.sel) || S.holes.find(h => h.id === S.sel);
     if (target) {
       const pts = target.quad || target.pts; let best = -1, bd = r;
@@ -386,7 +392,7 @@ ovl.addEventListener('pointerdown', ev => {
     S.selItem = it ? it.id : null; refreshItems(); drawOverlay();
     if (it) { drag = { type: 'move', it, last: [x, y] }; ovl.setPointerCapture(ev.pointerId); }
   } else if (S.step === 'fliesen') {
-    const hit = [...S.surfaces].reverse().find(s => s.on !== false && inPoly(surfacePoly(s, 1).poly, x, y));
+    const hit = [...S.surfaces].reverse().find(s => s.on !== false && inPoly(surfacePoly(s, 1).poly, x, y) && alphaHit(s, x, y));
     if (hit && hit.kind !== S.kind) { S.kind = hit.kind; buildTilePane(); }
   }
 });
@@ -415,7 +421,7 @@ ovl.addEventListener('pointerup', endDrag); ovl.addEventListener('pointercancel'
 
 /* ---------- Schritte ---------- */
 const HINTS = {
-  flaechen: () => S.sample ? 'Das Beispielbad ist schon eingemessen. Bei Kundenfotos hier die Ecken von Boden und Wänden setzen.' : 'Grüne Punkte auf die Ecken ziehen: Wand 1 unten links, 2 unten rechts, 3 oben rechts, 4 oben links. Boden: 1 hinten links, 2 hinten rechts, 3 vorne rechts, 4 vorne links. Punkte dürfen auch außerhalb des Fotos liegen.',
+  flaechen: () => S.sample ? 'Das Beispielbad ist schon eingemessen. Bei Kundenfotos werden Boden und Wände automatisch erkannt.' : S.auto ? 'Grüne Linien = erkannte Raumkanten. Passen sie nicht zum Raum, „Von Hand markieren“ wählen.' : 'Grüne Punkte auf die Ecken ziehen: Wand 1 unten links, 2 unten rechts, 3 oben rechts, 4 oben links. Boden: 1 hinten links, 2 hinten rechts, 3 vorne rechts, 4 vorne links. Punkte dürfen auch außerhalb des Fotos liegen.',
   moebel: () => S.sample ? '' : 'Möbel antippen und ziehen. Mit dem grünen Punkt unten rechts die Größe ändern.',
 };
 function setStep(step) {
@@ -447,7 +453,7 @@ async function useSample() {
     setPhoto(c, true);
     S.surfaces = SCENE.surfaces.map(s => ({ ...s, quad: s.quad.map(p => [...p]), on: true }));
     S.holes = SCENE.holes.map(h => ({ id: 'h' + (uid++), name: h.name, pts: h.pts.map(p => [...p]) }));
-    S.sel = S.surfaces[0].id; S.items = []; S.variants = [];
+    S.sel = S.surfaces[0].id; S.items = []; S.variants = []; S.auto = null;
     $('#pickSample').setAttribute('aria-pressed', 'true');
     await loadNeeded(); busy(); render(1); layout();
   } catch (e) { busy(); toast('Beispielbad konnte nicht geladen werden'); console.error(e); }
@@ -470,15 +476,26 @@ $('#photoIn').addEventListener('change', async ev => {
       { id: 's' + (uid++), kind: 'boden', name: 'Boden', w: 200, h: 250, on: true, quad: [[.3 * W, .64 * H], [.7 * W, .64 * H], [.96 * W, .97 * H], [.04 * W, .97 * H]] },
       { id: 's' + (uid++), kind: 'wand', name: 'Rückwand', w: 200, h: 200, on: true, quad: [[.3 * W, .64 * H], [.7 * W, .64 * H], [.7 * W, .1 * H], [.3 * W, .1 * H]] },
     ];
-    S.holes = []; S.items = []; S.variants = []; S.sel = S.surfaces[0].id;
+    S.holes = []; S.items = []; S.variants = []; S.auto = null; S.sel = S.surfaces[0].id;
     $('#pickSample').setAttribute('aria-pressed', 'false');
-    await loadNeeded(); busy(); render(1); setStep('flaechen');
+    await loadNeeded(); const okAuto = await runAuto(true); busy(); render(1); setStep('flaechen');
+    toast(okAuto ? 'Boden und Wände erkannt – bitte Maße prüfen' : 'Automatische Erkennung nicht möglich – bitte von Hand markieren');
   } catch (e) { busy(); toast('Foto konnte nicht geöffnet werden'); console.error(e); }
 });
 
 /* --- Flächen */
+function manualDefaults() {
+  const W = S.photo.width, H = S.photo.height; S.auto = null; S.holes = [];
+  S.surfaces = [
+    { id: 's' + (uid++), kind: 'boden', name: 'Boden', w: 200, h: 250, on: true, quad: [[.3 * W, .64 * H], [.7 * W, .64 * H], [.96 * W, .97 * H], [.04 * W, .97 * H]] },
+    { id: 's' + (uid++), kind: 'wand', name: 'Rückwand', w: 200, h: 200, on: true, quad: [[.3 * W, .64 * H], [.7 * W, .64 * H], [.7 * W, .1 * H], [.3 * W, .1 * H]] },
+  ]; S.sel = S.surfaces[0].id;
+}
 function refreshSurfList() {
   const L = $('#surfList'); L.replaceChildren();
+  const auto = !!S.auto; $('#autoBox').hidden = !auto; $('#manualBox').hidden = auto; $('#autoBtn').hidden = auto || S.sample || !window.BadAI;
+  $('#surfHelp').textContent = auto ? 'Boden und Wände wurden automatisch erkannt (grüne Linien). Bitte die echten Raummaße eintragen – danach stimmen Fliesengröße und Quadratmeter.' : 'Für jede Fläche die 4 Punkte auf die Ecken ziehen und die echten Maße eintragen. Die Maße bestimmen die Fliesengröße im Bild.';
+  if (auto) { const a = S.auto; $('#dimW').value = a.dims.W; $('#dimD').value = a.dims.D; $('#dimH').value = a.dims.H; $('#autoInfo').textContent = 'Erkannt: ' + S.surfaces.map(s => s.name).join(', ') + (a.m.fallback ? '. Die Raumkanten waren nicht eindeutig – bei Bedarf von Hand markieren.' : '.'); return; }
   for (const s of S.surfaces) {
     const el = document.createElement('div'); el.className = 'item'; el.setAttribute('aria-current', S.sel === s.id);
     const l1 = s.kind === 'boden' ? 'Breite' : 'Breite', l2 = s.kind === 'boden' ? 'Tiefe' : 'Höhe';
@@ -509,9 +526,46 @@ $('#addFloor').addEventListener('click', () => { if (!S.photo) return; const W =
 $('#addWall').addEventListener('click', () => { if (!S.photo) return; const n = S.surfaces.filter(x => x.kind === 'wand').length + 1; const s = { id: 's' + (uid++), kind: 'wand', name: 'Wand ' + n, w: 200, h: 200, on: true, quad: centerQuad(.36, .5) }; S.surfaces.push(s); S.sel = s.id; refreshSurfList(); full(); });
 $('#addHole').addEventListener('click', () => { if (!S.photo) return; const h = { id: 'h' + (uid++), name: 'Bereich ' + (S.holes.length + 1), pts: centerQuad(.16, .22) }; S.holes.push(h); S.sel = h.id; refreshSurfList(); full(); });
 
+/* --- KI: Boden und Wände automatisch erkennen */
+function alphaData(c) { const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data, o = new Uint8Array(c.width * c.height); for (let i = 0; i < o.length; i++) o[i] = d[i * 4 + 3]; return o; }
+function alphaHit(s, x, y) {
+  if (!s.alpha || !S.auto) return true;
+  const c = s.alpha, key = s.kind === 'boden' ? 'fd' : 'wd'; if (!S.auto[key]) S.auto[key] = alphaData(c);
+  const px = Math.floor(x / S.photo.width * c.width), py = Math.floor(y / S.photo.height * c.height);
+  return px >= 0 && py >= 0 && px < c.width && py < c.height && S.auto[key][py * c.width + px] > 110;
+}
+function rebuildAuto() {
+  const a = S.auto; if (!a || !S.photo) return;
+  S.surfaces = BadAI.surfaces(a.m, a.dims, a.est, S.height === 'voll' ? null : S.height, S.photo.width, S.photo.height)
+    .map(s => ({ ...s, id: 'a-' + s.auto, on: true, alpha: s.kind === 'boden' ? a.floor : a.wall }));
+  S.sel = null;
+}
+async function runAuto(silent) {
+  if (!S.photo || S.sample || !window.BadAI) return false;
+  const photo = S.photo;
+  try {
+    busy('Boden und Wände werden erkannt …');
+    const r = await BadAI.detect(photo, msg => busy(msg));
+    if (photo !== S.photo) return false;
+    if (!r.ok) { busy(); if (!silent) toast('Kein Boden und keine Wand erkannt – bitte von Hand markieren'); return false; }
+    const a = S.auto = { m: r.model, est: r.est, dims: { ...r.est }, floor: r.floor, wall: r.wall, floorBlob: null, wallBlob: null };
+    r.floor.toBlob(b => { a.floorBlob = b; scheduleSave(); }, 'image/png'); r.wall.toBlob(b => { a.wallBlob = b; scheduleSave(); }, 'image/png');
+    S.holes = []; rebuildAuto(); busy(); return true;
+  } catch (e) { busy(); console.warn('KI-Erkennung fehlgeschlagen', e); if (!silent) toast('Automatische Erkennung nicht verfügbar – bitte von Hand markieren'); return false; }
+}
+for (const [id, k] of [['dimW', 'W'], ['dimD', 'D'], ['dimH', 'H']]) $('#' + id).addEventListener('change', e => {
+  if (!S.auto) return; const v = parseFloat(String(e.target.value).replace(',', '.'));
+  if (v >= 50 && v <= 3000) { S.auto.dims[k] = v; rebuildAuto(); full(); } else e.target.value = S.auto.dims[k];
+});
+const startAuto = async () => { const ok = await runAuto(false); if (ok) { await loadNeeded(); render(1); } setStep('flaechen'); scheduleSave(); };
+$('#autoBtn').addEventListener('click', startAuto); $('#redoAuto').addEventListener('click', startAuto);
+$('#toManual').addEventListener('click', () => { if (!S.photo || S.sample) return; manualDefaults(); render(1); setStep('flaechen'); scheduleSave(); });
+
+window.S_dbg = () => S.auto ? { f: Math.round(S.auto.m.f), yh: Math.round(S.auto.m.yh), phi: Math.round(S.auto.m.phi * 180 / Math.PI), k: +S.auto.m.k.toFixed(3), mL: +S.auto.m.mL.toFixed(3), mR: +S.auto.m.mR.toFixed(3), rho: +S.auto.m.rho.toFixed(2), inl: S.auto.m.inl, n: S.auto.m.n, est: S.auto.est, surf: S.surfaces.map(s => s.auto), fb: !!S.auto.m.fallback } : null;
+
 /* --- Fliesen */
 function chip(label, pressed, onClick, disabled) { const b = document.createElement('button'); b.className = 'chip'; b.textContent = label; b.setAttribute('aria-pressed', !!pressed); if (disabled) b.disabled = true; b.addEventListener('click', onClick); return b; }
-function changed() { buildTilePane(); loadNeeded().then(() => full()); }
+function changed() { rebuildAuto(); buildTilePane(); loadNeeded().then(() => full()); }
 function buildTilePane() {
   const st = S.t[S.kind], mat = matById(st.mat);
   $$('#kindSeg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.kind === S.kind));
@@ -637,7 +691,7 @@ function addItem(img, name, ownShadow, extra) {
   S.items.push(it); S.selItem = it.id; refreshItems(); full();
 }
 const ANCHOR = { waschtisch: ['wand', 'wand-hinten', 'c'], spiegel: ['wand', 'wand-hinten', 'c'], wc: ['boden', 'boden', 'b'], dusche: ['boden', 'boden', 'b'] };
-const surfH = s => homography([[0, 0], [s.w, 0], [s.w, s.h], [0, s.h]], s.quad);
+const surfH = s => s.Hm || homography([[0, 0], [s.w, 0], [s.w, s.h], [0, s.h]], s.quad);
 function smartPlace(k, slotId) { // Position und Größe aus dem Beispielbad auf die eingemessene Fläche des Fotos übertragen
   try {
     const [kind, sid, mode] = ANCHOR[slotId], ss = SCENE.surfaces.find(s => s.id === sid), cs = S.surfaces.find(s => s.kind === kind && s.on !== false);
@@ -698,13 +752,14 @@ $('#furnIn').addEventListener('change', async ev => {
 
 /* --- Ergebnis */
 function areas() {
+  if (S.auto) { const d = S.auto.dims, hh = S.height === 'voll' ? d.H : Math.min(d.H, S.height); return { fl: d.W * d.D / 1e4, wa: 2 * (d.W + d.D) * hh / 1e4 }; }
   const fl = S.surfaces.filter(s => s.kind === 'boden' && s.on !== false).reduce((a, s) => a + s.w * s.h / 1e4, 0);
   const wa = S.surfaces.filter(s => s.kind === 'wand' && s.on !== false).reduce((a, s) => a + s.w * (S.height === 'voll' ? s.h : Math.min(s.h, S.height)) / 1e4, 0);
   return { fl, wa };
 }
 function descr(kind) {
   const st = S.t[kind], m = matById(st.mat), pat = PATTERNS.find(p => p[0] === st.pat)[1];
-  return { m, line: `${m.name}, ${cmTxt(Math.min(st.fw, st.fh))} × ${cmTxt(Math.max(st.fw, st.fh))} cm, ${pat}, Fuge ${fmtN(st.jw, st.jw % 1 ? 1 : 0)} mm ${st.jc}`, waste: st.pat === 'fisch' ? 1.15 : 1.1 };
+  return { m, line: `${m.name}, ${cmTxt(Math.min(st.fw, st.fh))} × ${cmTxt(Math.max(st.fw, st.fh))} cm, ${pat}, Fuge ${fmtN(st.jw, st.jw % 1 ? 1 : 0)} mm ${st.jc}`, waste: WASTE };
 }
 function furnList() { return S.sample ? LAYER_ORDER.map(k => S.slots[k]).filter(Boolean).map(k => OPT_NAME[k]) : S.items.map(i => i.name); }
 function buildSummary() {
@@ -780,9 +835,9 @@ $('#addVar').addEventListener('click', () => {
 let saveTimer = 0, restoring = false;
 function scheduleSave() { if (restoring) return; clearTimeout(saveTimer); saveTimer = setTimeout(saveSession, 700); }
 async function saveSession() {
-  if (!S.photo || (!S.sample && !S.photoBlob)) return;
+  if (!S.photo || (!S.sample && !S.photoBlob) || (S.auto && !(S.auto.floorBlob && S.auto.wallBlob))) return;
   const data = {
-    v: 1, at: Date.now(), sample: S.sample, photo: S.sample ? null : S.photoBlob, surfaces: S.surfaces, holes: S.holes, t: S.t, height: S.height, light: S.light, slots: S.slots, step: S.step, kind: S.kind,
+    v: 1, at: Date.now(), sample: S.sample, photo: S.sample ? null : S.photoBlob, surfaces: S.auto ? [] : S.surfaces, auto: S.auto ? { m: S.auto.m, est: S.auto.est, dims: S.auto.dims, floorBlob: S.auto.floorBlob, wallBlob: S.auto.wallBlob } : null, holes: S.holes, t: S.t, height: S.height, light: S.light, slots: S.slots, step: S.step, kind: S.kind,
     items: packItems(S.items), variants: S.variants.map(v => ({ id: v.id, thumb: v.thumb, t: v.t, height: v.height, light: v.light, slots: v.slots, items: packItems(v.items) })),
   };
   try { await IDB.putS('current', data); } catch (e) { /* kein Speicher */ }
@@ -796,6 +851,8 @@ async function restoreSession() {
     if (d.sample) await useSample(); else { const c = await fileToCanvas(d.photo, 1600); setPhoto(c, false, d.photo); }
     Object.assign(S, { surfaces: d.surfaces, holes: d.holes, t: d.t, height: d.height, light: d.light, slots: d.slots, kind: d.kind || 'boden' });
     for (const k of ['boden', 'wand']) if (!MATS.some(m => m.id === S.t[k].mat)) S.t[k] = { ...DEFAULTS.t[k] };
+    if (!d.sample && d.auto && d.auto.floorBlob && window.BadAI) { S.auto = { ...d.auto, floor: await fileToCanvas(d.auto.floorBlob, 2000), wall: await fileToCanvas(d.auto.wallBlob, 2000) }; rebuildAuto(); }
+    else if (!d.sample && !S.surfaces.length) manualDefaults();
     S.items = await unpackItems(d.items); S.variants = [];
     for (const v of d.variants || []) S.variants.push({ ...v, items: await unpackItems(v.items) });
     S.sel = S.surfaces[0]?.id || null; S.selItem = null;
@@ -816,7 +873,7 @@ $('#newPlan').addEventListener('click', async () => {
   try { await IDB.delS('current'); } catch (e) { /* egal */ }
   await useSample(); setStep('foto');
 });
-const VERSION_TXT = 'Prototyp 2 · Stand 28.11.2026';
+const VERSION_TXT = 'Prototyp 3 · Stand 28.11.2026';
 let installEvt = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; $('#installBtn').hidden = false; });
 $('#installBtn').addEventListener('click', async () => { if (!installEvt) return; installEvt.prompt(); try { await installEvt.userChoice; } catch (e) { /* egal */ } installEvt = null; $('#installBtn').hidden = true; });

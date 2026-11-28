@@ -1,7 +1,9 @@
 // Badplaner – Offline-Cache. Bei jeder neuen Version VERSION erhöhen.
-const VERSION = 'badplaner-2026-11-28-1';
+const VERSION = 'badplaner-2026-11-28-2';
+const KI = 'badplaner-ki-1'; // KI-Modell und Rechenkern: bleiben über App-Updates hinweg erhalten
 const ASSETS = [
  "./",
+ "./ai.js",
  "./app.js",
  "./beispiel/bad-leer.webp",
  "./beispiel/dusche-chrom.webp",
@@ -25,6 +27,8 @@ const ASSETS = [
  "./icons/icon-maskable-512.png",
  "./index.html",
  "./manifest.webmanifest",
+ "./ort/ort-wasm-simd-threaded.mjs",
+ "./ort/ort.wasm.min.js",
  "./tex/beton-grau.webp",
  "./tex/holz-eiche.webp",
  "./tex/marmor-nero.webp",
@@ -40,11 +44,16 @@ self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== VERSION).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== VERSION && k !== KI).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', e => {
   const req = e.request;
-  if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
+  const url = new URL(req.url);
+  if (req.method === 'GET' && url.hostname === 'cdn.jsdelivr.net' && url.pathname.includes('/onnxruntime-web@')) {
+    e.respondWith(caches.open(KI).then(c => c.match(req).then(hit => hit || fetch(req).then(res => { if (res.ok) c.put(req, res.clone()); return res; }))));
+    return;
+  }
+  if (req.method !== 'GET' || url.origin !== location.origin) return;
   e.respondWith(
     caches.match(req, { ignoreSearch: true }).then(hit => hit || fetch(req).then(res => {
       if (res.ok) { const copy = res.clone(); caches.open(VERSION).then(c => c.put(req, copy)); }
