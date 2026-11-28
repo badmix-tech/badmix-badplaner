@@ -1,5 +1,5 @@
 // Badplaner – Offline-Cache. Bei jeder neuen Version VERSION erhöhen.
-const VERSION = 'badplaner-2026-11-28-6';
+const VERSION = 'badplaner-2026-11-28-7';
 const KI = 'badplaner-ki-1'; // KI-Modell und Rechenkern: bleiben über App-Updates hinweg erhalten
 const ASSETS = [
  "./",

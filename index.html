@@ -49,8 +49,8 @@ header h1 span{color:var(--acc-ink)}
 #loupe{position:absolute;width:150px;height:150px;border-radius:50%;border:3px solid #fff;box-shadow:0 6px 24px rgba(0,0,0,.35);pointer-events:none;z-index:3}
 .mat img{display:block;width:100%;aspect-ratio:16/10;object-fit:cover}
 #vars .del{width:32px;height:32px;font-size:16px}
-#shopQ{width:100%;min-height:44px;border:1px solid var(--line);border-radius:10px;padding:0 12px;background:var(--bg);font-size:16px;margin:0 0 8px}
-#shopRes{margin:0 0 10px}#shopRes[hidden]{display:none}
+#shopQ,#furnQ{width:100%;min-height:44px;border:1px solid var(--line);border-radius:10px;padding:0 12px;background:var(--bg);font-size:16px;margin:0 0 8px}
+#shopRes,#furnRes{margin:0 0 10px}#shopRes[hidden],#furnRes[hidden]{display:none}
 .shopHit{grid-template-columns:56px minmax(0,1fr);text-align:left;background:var(--bg);width:100%}.shopHit img{width:56px;height:56px;object-fit:cover;border-radius:8px;background:var(--soft)}.shopHit b{display:block;font-size:14px;line-height:1.25}.shopHit small{color:var(--mute);font-size:13px}
 .busy{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--bg);padding:10px 16px;border-radius:999px;font-size:14px;box-shadow:0 4px 18px rgba(0,0,0,.15)}
 .hint{position:absolute;left:14px;right:14px;bottom:14px;margin:auto;max-width:640px;background:color-mix(in srgb,var(--bg) 92%,transparent);border-radius:12px;padding:10px 14px;font-size:14px;line-height:1.4;box-shadow:0 4px 18px rgba(0,0,0,.12);pointer-events:none}
@@ -223,6 +223,8 @@ dialog h2{margin:0 0 10px;font-size:22px}
    <section class="pane" data-pane="moebel" hidden>
     <h2>Badmöbel</h2>
     <p id="furnHelp"></p>
+    <input id="furnQ" type="search" placeholder="Möbel im BadMix-Shop suchen, z. B. Unterschrank" autocomplete="off" enterkeyhint="search">
+    <div id="furnRes" class="list" hidden></div>
     <div id="furn"></div>
     <div id="furnItems" class="list" style="margin-top:12px"></div>
     <label class="btn" style="margin-top:12px;width:100%" tabindex="0">+ Eigenes Produktbild<input type="file" accept="image/*" id="furnIn" class="vh"></label>
