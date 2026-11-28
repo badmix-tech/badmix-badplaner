@@ -1,0 +1,859 @@
+{
+'use strict';
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtN = (n, d = 1) => n.toLocaleString('de-DE', { minimumFractionDigits: d, maximumFractionDigits: d });
+const cmTxt = n => fmtN(n, n % 1 ? 1 : 0);
+
+/* ---------- Daten ---------- */
+const MATS = [
+  { id: 'beton-grau', name: 'Betonoptik grau', fin: 'matt', cm: 150, fmt: [60, 120], v: .05 },
+  { id: 'marmor-weiss', name: 'Marmoroptik weiß', fin: 'poliert', cm: 150, fmt: [60, 120], gloss: .5, v: .02 },
+  { id: 'marmor-nero', name: 'Marmoroptik Nero', fin: 'poliert', cm: 150, fmt: [60, 120], gloss: .5, v: .03 },
+  { id: 'stein-greige', name: 'Steinoptik greige', fin: 'matt', cm: 150, fmt: [60, 60], v: .05 },
+  { id: 'travertin-beige', name: 'Travertinoptik', fin: 'matt', cm: 150, fmt: [60, 120], v: .05 },
+  { id: 'terrazzo-hell', name: 'Terrazzo hell', fin: 'matt', cm: 110, fmt: [60, 60], v: .02 },
+  { id: 'holz-eiche', name: 'Holzoptik Eiche', fin: 'matt', cm: 150, fmt: [20, 120], v: .12 },
+  { id: 'uni-weiss', name: 'Uni weiß glänzend', fin: 'glänzend', cm: 150, fmt: [30, 60], gloss: .6, v: .015 },
+  { id: 'uni-sand', name: 'Uni sand', fin: 'matt', cm: 150, fmt: [30, 60], v: .03 },
+  { id: 'uni-anthrazit', name: 'Uni anthrazit', fin: 'matt', cm: 150, fmt: [30, 60], v: .03 },
+];
+MATS.forEach(m => { m.src = 'tex/' + m.id + '.webp'; m.thumb = m.src; });
+const FORMATS = [[30, 30], [30, 60], [60, 60], [60, 120], [120, 120], [120, 260], [20, 120], [15, 90], [10, 30], [7.5, 30]];
+const PATTERNS = [['kreuz', 'Kreuzfuge'], ['halb', 'Halbverband'], ['drittel', 'Drittelverband'], ['fisch', 'Fischgrät']];
+const JW = [1.5, 2, 3, 5];
+const JC = [['weiß', '#efeee9'], ['silbergrau', '#c2c3c1'], ['zementgrau', '#8d8e8b'], ['anthrazit', '#4a4b4d'], ['schwarz', '#242425'], ['bahamabeige', '#c9bba1']];
+const HEIGHTS = [['voll', 'raumhoch'], [120, '1,20 m'], [150, '1,50 m'], [200, '2,00 m']];
+const SLOTS = [
+  { id: 'waschtisch', name: 'Waschtisch', opts: [['waschtisch-eiche', 'Eiche, Becken rund'], ['waschtisch-weiss', 'Weiß matt, Becken eckig'], ['waschtisch-anthrazit', 'Anthrazit, Becken rund']] },
+  { id: 'spiegel', name: 'Spiegel', opts: [['spiegel-led', 'LED-Spiegel 80 × 66'], ['spiegel-rund', 'Rund Ø 70, schwarz']] },
+  { id: 'wc', name: 'WC', opts: [['wc-weiss', 'Wand-WC weiß'], ['wc-schwarz', 'Wand-WC schwarz matt']] },
+  { id: 'dusche', name: 'Dusche', opts: [['dusche-schwarz', 'Glas, Profil schwarz'], ['dusche-chrom', 'Glas, Profil chrom']] },
+];
+const LAYER_ORDER = ['dusche', 'waschtisch', 'spiegel', 'wc'];
+const OPT_NAME = {}; SLOTS.forEach(s => s.opts.forEach(([k, n]) => OPT_NAME[k] = s.name + ' · ' + n));
+
+const S = {
+  photo: null, sample: true, step: 'fliesen', kind: 'boden', sel: null,
+  surfaces: [], holes: [],
+  t: {
+    boden: { mat: 'beton-grau', fw: 120, fh: 60, pat: 'drittel', jw: 2, jc: 'silbergrau' },
+    wand: { mat: 'marmor-weiss', fw: 60, fh: 120, pat: 'kreuz', jw: 2, jc: 'weiß' },
+  },
+  height: 'voll', light: .85,
+  slots: { dusche: 'dusche-schwarz', waschtisch: 'waschtisch-eiche', spiegel: 'spiegel-led', wc: 'wc-weiss' },
+  items: [], selItem: null, variants: [],
+};
+const DEFAULTS = JSON.parse(JSON.stringify({ t: S.t, height: S.height, light: S.light, slots: S.slots }));
+let SCENE = null, uid = 1;
+const layerImg = {}, texCache = new Map(), texLoading = new Map();
+const view = $('#view'), vctx = view.getContext('2d', { willReadFrequently: true });
+const ovl = $('#ovl'), stage = $('#stage'), wrap = $('#wrap');
+let shade = null;            // {w,h,d} kleine, weichgezeichnete Helligkeitskarte des Fotos
+let resultCanvas = null;     // letztes Vollbild
+let dl = null;               // downloads capability
+let disp = 1, margin = 0;
+
+/* ---------- Hilfen ---------- */
+const matById = id => MATS.find(m => m.id === id) || MATS[0];
+function toast(msg) { const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), 2600); }
+function busy(msg) { const b = $('#busy'); if (msg) { b.textContent = msg; b.hidden = false; } else b.hidden = true; }
+function loadImg(src) { return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Bild nicht geladen: ' + src)); i.src = src; }); }
+function canvasOf(w, h) { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; }
+function hash(a, b, c) { let h = Math.imul(a | 0, 374761393) ^ Math.imul(b | 0, 668265263) ^ Math.imul(c | 0, 2246822519); h = Math.imul(h ^ (h >>> 13), 1274126177); return (h ^ (h >>> 16)) >>> 0; }
+
+/* Homographie: 4 Punktpaare (src -> dst) */
+function homography(src, dst) {
+  const A = [], b = [];
+  for (let i = 0; i < 4; i++) {
+    const [x, y] = src[i], [u, v] = dst[i];
+    A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); b.push(u);
+    A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); b.push(v);
+  }
+  for (let c = 0; c < 8; c++) {
+    let p = c; for (let r = c + 1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+    [A[c], A[p]] = [A[p], A[c]]; [b[c], b[p]] = [b[p], b[c]];
+    const d = A[c][c] || 1e-12;
+    for (let r = 0; r < 8; r++) if (r !== c) { const f = A[r][c] / d; if (f) { for (let k = c; k < 8; k++) A[r][k] -= f * A[c][k]; b[r] -= f * b[c]; } }
+  }
+  const h = b.map((v, i) => v / (A[i][i] || 1e-12)); h.push(1); return h;
+}
+function inv3(m) {
+  const [a, b, c, d, e, f, g, h, i] = m, A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g, det = a * A + b * B + c * C || 1e-12;
+  return [A / det, -(b * i - c * h) / det, (b * f - c * e) / det, B / det, (a * i - c * g) / det, -(a * f - c * d) / det, C / det, -(a * h - b * g) / det, (a * e - b * d) / det];
+}
+const apply = (h, [x, y]) => { const w = h[6] * x + h[7] * y + h[8]; return [(h[0] * x + h[1] * y + h[2]) / w, (h[3] * x + h[4] * y + h[5]) / w]; };
+function inPoly(pts, x, y) { let c = false; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const [xi, yi] = pts[i], [xj, yj] = pts[j]; if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c; } return c; }
+
+/* ---------- Texturen (mit Mip-Stufen) ---------- */
+function buildLevels(src, maxSide) {
+  const k = Math.min(1, maxSide / Math.max(src.width, src.height));
+  let w = Math.round(src.width * k), h = Math.round(src.height * k);
+  let c = canvasOf(w, h); let g = c.getContext('2d', { willReadFrequently: true }); g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, 0, w, h);
+  const levels = [{ w, h, d: g.getImageData(0, 0, w, h).data }];
+  while (w > 8 && h > 8 && levels.length < 7) {
+    const c2 = canvasOf(w / 2, h / 2), g2 = c2.getContext('2d', { willReadFrequently: true }); g2.imageSmoothingQuality = 'high'; g2.drawImage(c, 0, 0, c2.width, c2.height);
+    c = c2; w = c2.width; h = c2.height; levels.push({ w, h, d: g2.getImageData(0, 0, w, h).data });
+  }
+  return levels;
+}
+function ensureTex(mat) {
+  if (texCache.has(mat.id)) return Promise.resolve(texCache.get(mat.id));
+  if (texLoading.has(mat.id)) return texLoading.get(mat.id);
+  const p = (mat.canvas ? Promise.resolve(mat.canvas) : loadImg(mat.src)).then(img => {
+    const t = { levels: buildLevels(img, 1024) };
+    texCache.set(mat.id, t); texLoading.delete(mat.id);
+    if (texCache.size > 6) { const used = new Set([S.t.boden.mat, S.t.wand.mat]); for (const k of texCache.keys()) { if (!used.has(k) && texCache.size > 6) texCache.delete(k); } }
+    return t;
+  });
+  texLoading.set(mat.id, p); return p;
+}
+
+/* ---------- Foto & Lichtkarte ---------- */
+function makeShade(photo) {
+  const f = 6, w = Math.ceil(photo.width / f), h = Math.ceil(photo.height / f);
+  const c = canvasOf(w, h), g = c.getContext('2d', { willReadFrequently: true }); g.imageSmoothingQuality = 'high'; g.drawImage(photo, 0, 0, w, h);
+  const px = g.getImageData(0, 0, w, h).data, L = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) { const r = px[i * 4] / 255, gg = px[i * 4 + 1] / 255, b = px[i * 4 + 2] / 255; L[i] = Math.pow(.2126 * r + .7152 * gg + .0722 * b, 2.2) + .004; }
+  // Kleine dunkle/helle Dinge im Foto (Armaturen, alte Fugen) sollen keine Flecken auf neuen Fliesen machen:
+  // erst grob weichzeichnen, dann jeden Wert auf ±22 % um diesen groben Verlauf begrenzen, dann fein weichzeichnen.
+  const big = boxBlur(L, w, h, 7, 2);
+  for (let k = 0; k < w * h; k++) { const lo = big[k] * .78, hi = big[k] * 1.22; if (L[k] < lo) L[k] = lo; else if (L[k] > hi) L[k] = hi; }
+  const fine = boxBlur(L, w, h, 2, 2); L.set(fine);
+  return { w, h, d: L, f };
+}
+function boxBlur(src, w, h, R, passes) {
+  let a = Float32Array.from(src); const tmp = new Float32Array(w * h);
+  for (let p = 0; p < passes; p++) {
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let s = 0, n = 0; for (let k = -R; k <= R; k++) { const xx = x + k; if (xx >= 0 && xx < w) { s += a[y * w + xx]; n++; } } tmp[y * w + x] = s / n; }
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let s = 0, n = 0; for (let k = -R; k <= R; k++) { const yy = y + k; if (yy >= 0 && yy < h) { s += tmp[yy * w + x]; n++; } } a[y * w + x] = s / n; }
+  }
+  return a;
+}
+function shadeAt(x, y) { // x,y in Fotopixeln
+  const s = shade, fx = Math.min(s.w - 1.001, Math.max(0, x / s.f - .5)), fy = Math.min(s.h - 1.001, Math.max(0, y / s.f - .5));
+  const x0 = fx | 0, y0 = fy | 0, ax = fx - x0, ay = fy - y0, i = y0 * s.w + x0;
+  return (s.d[i] * (1 - ax) + s.d[i + 1] * ax) * (1 - ay) + (s.d[i + s.w] * (1 - ax) + s.d[i + s.w + 1] * ax) * ay;
+}
+function setPhoto(canvas, sample, blob) {
+  S.photo = canvas; S.sample = sample; S.photoBlob = blob || null; shade = makeShade(canvas); baseCache.clear();
+}
+const baseCache = new Map();
+function baseData(scale) {
+  const key = scale.toFixed(3); if (baseCache.has(key)) return baseCache.get(key);
+  const W = Math.round(S.photo.width * scale), H = Math.round(S.photo.height * scale);
+  const c = canvasOf(W, H), g = c.getContext('2d', { willReadFrequently: true }); g.imageSmoothingQuality = 'high'; g.drawImage(S.photo, 0, 0, W, H);
+  const d = { W, H, data: g.getImageData(0, 0, W, H) }; if (baseCache.size > 3) baseCache.clear(); baseCache.set(key, d); return d;
+}
+
+/* ---------- Verlegemuster ---------- */
+// liefert in R: d (cm Abstand zur Fliesenkante, <0 = Fuge), lu/lv (cm entlang/quer zur Längsseite), L/Wd (Fliesenmaße), id
+function makePattern(st, surf) {
+  const j = st.jw / 10, fw = st.fw, fh = st.fh, L = Math.max(fw, fh), Wd = Math.min(fw, fh), R = { d: 0, lu: 0, lv: 0, id: 0 };
+  const offU = surf.w / 2 - fw / 2, offV = surf.kind === 'boden' ? surf.h / 2 - fh / 2 : 0;
+  if (st.pat === 'fisch' && L / Wd >= 2) {
+    const Lp = L + j, Wp = Wd + j, K = Math.ceil((Lp + Wp) / (2 * Wp)) + 1, s2 = Math.SQRT1_2;
+    return (u, v) => {
+      u -= surf.w / 2; v -= offV;
+      const x = (u + v) * s2, y = (v - u) * s2, a = (x + y) / (2 * Wp), b = (x - y) / (2 * Lp), a0 = Math.floor(a), b0 = Math.floor(b);
+      for (let ai = a0; ai >= a0 - K; ai--) for (let bi = b0 - 1; bi <= b0 + 1; bi++) {
+        const rx = x - (Wp * ai + Lp * bi), ry = y - (Wp * ai - Lp * bi);
+        if (rx >= 0 && rx < Lp && ry >= 0 && ry < Wp) { R.lu = rx; R.lv = ry; R.d = Math.min(rx, L - rx, ry, Wd - ry); R.id = hash(ai, bi, 1); return R; }
+        if (rx >= 0 && rx < Wp && ry >= Wp && ry < Wp + Lp) { const t = ry - Wp; R.lu = t; R.lv = rx; R.d = Math.min(rx, Wd - rx, t, L - t); R.id = hash(ai, bi, 2); return R; }
+      }
+      R.d = -1; R.id = 0; return R;
+    };
+  }
+  const cw = fw + j, ch = fh + j, land = fw >= fh, n = st.pat === 'halb' ? 2 : st.pat === 'drittel' ? 3 : 0;
+  const shift = (k, len) => n ? (((k % n) + n) % n) * len / n : 0;
+  return (u, v) => {
+    u -= offU; v -= offV;
+    let col, row, cu, cv;
+    if (land) { row = Math.floor(v / ch); const uu = u + shift(row, cw); col = Math.floor(uu / cw); cu = uu - col * cw; cv = v - row * ch; }
+    else { col = Math.floor(u / cw); const vv = v + shift(col, ch); row = Math.floor(vv / ch); cu = u - col * cw; cv = vv - row * ch; }
+    R.d = Math.min(cu, fw - cu, cv, fh - cv);
+    if (land) { R.lu = cu; R.lv = cv; } else { R.lu = cv; R.lv = cu; }
+    R.id = hash(col, row, 7); return R;
+  };
+}
+
+/* ---------- Rendern ---------- */
+const maskCanvas = canvasOf(8, 8), mctx = maskCanvas.getContext('2d', { willReadFrequently: true });
+function surfacePoly(surf, scale) {
+  const h = surf.kind === 'wand' && S.height !== 'voll' ? Math.min(surf.h, S.height) : surf.h;
+  const H = homography([[0, 0], [surf.w, 0], [surf.w, surf.h], [0, surf.h]], surf.quad.map(([x, y]) => [x * scale, y * scale]));
+  return { H, poly: [[0, 0], [surf.w, 0], [surf.w, h], [0, h]].map(p => apply(H, p)) };
+}
+function drawSurface(out, W, H, surf, scale) {
+  const st = S.t[surf.kind], mat = matById(st.mat), tex = texCache.get(mat.id);
+  if (!tex) return false;
+  const { H: Hm, poly } = surfacePoly(surf, scale);
+  if (poly.some(p => !isFinite(p[0]) || !isFinite(p[1]))) return true;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const [x, y] of poly) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+  x0 = Math.max(0, Math.floor(x0) - 1); y0 = Math.max(0, Math.floor(y0) - 1); x1 = Math.min(W, Math.ceil(x1) + 1); y1 = Math.min(H, Math.ceil(y1) + 1);
+  if (x1 <= x0 || y1 <= y0) return true;
+  if (maskCanvas.width !== W || maskCanvas.height !== H) { maskCanvas.width = W; maskCanvas.height = H; }
+  mctx.globalCompositeOperation = 'source-over'; mctx.clearRect(0, 0, W, H);
+  mctx.beginPath(); poly.forEach(([x, y], i) => i ? mctx.lineTo(x, y) : mctx.moveTo(x, y)); mctx.closePath();
+  mctx.fillStyle = '#000'; mctx.fill(); mctx.lineWidth = 1.2; mctx.strokeStyle = '#000'; mctx.stroke();
+  mctx.globalCompositeOperation = 'destination-out';
+  for (const hole of S.holes) { mctx.beginPath(); hole.pts.forEach(([x, y], i) => i ? mctx.lineTo(x * scale, y * scale) : mctx.moveTo(x * scale, y * scale)); mctx.closePath(); mctx.fill(); }
+  mctx.globalCompositeOperation = 'source-over';
+  const bw = x1 - x0, bh = y1 - y0, md = mctx.getImageData(x0, y0, bw, bh).data;
+  const Hi = inv3(Hm), [a, b, c, d, e, f, g, h, i] = Hi;
+  // Lichtverlauf der Fläche: glatter, robuster Verlauf (ignoriert alte Möbel/Flecken) + begrenzte lokale Schatten
+  const fit = fitLight(md, bw, bh, x0, y0, scale, Hi, surf), light = S.light, [q0, q1, q2, q3, q4, q5] = fit.c, qlo = fit.lo, qhi = fit.hi, qm = fit.mean, iw = 2 / surf.w, ih = 2 / surf.h;
+  const dw = S.sample ? 1 : .35; // Kundenfoto: lokale Flecken (alte Möbel, alte Fliesen) nur schwach übernehmen
+  const pat = makePattern(st, surf);
+  const lv = tex.levels, single = !!mat.single, L = Math.max(st.fw, st.fh), Wd = Math.min(st.fw, st.fh);
+  const ppc = single ? lv[0].w / L : lv[0].w / mat.cm;               // Texel pro cm (Stufe 0)
+  const jc = (JC.find(x => x[0] === st.jc) || JC[0])[1], jr = parseInt(jc.slice(1, 3), 16), jg = parseInt(jc.slice(3, 5), 16), jb = parseInt(jc.slice(5, 7), 16);
+  const gloss = mat.gloss || 0, vary = mat.v ?? .04, od = out.data;
+  for (let y = 0; y < bh; y++) {
+    const py = y + y0 + .5;
+    for (let x = 0; x < bw; x++) {
+      const mi = (y * bw + x) * 4 + 3, ma = md[mi]; if (!ma) continue;
+      const px = x + x0 + .5;
+      const den = g * px + h * py + i, u = (a * px + b * py + c) / den, v = (d * px + e * py + f) / den;
+      const den2 = den + g, du = (a * (px + 1) + b * py + c) / den2 - u, dv = (d * (px + 1) + e * py + f) / den2 - v;
+      const den3 = den + h, du2 = (a * px + b * (py + 1) + c) / den3 - u, dv2 = (d * px + e * (py + 1) + f) / den3 - v;
+      const fp = Math.max(Math.hypot(du, dv), Math.hypot(du2, dv2)) || .01;
+      const R = pat(u, v);
+      const un = u * iw - 1, vn = v * ih - 1; let lf = q0 + q1 * un + q2 * vn + q3 * un * un + q4 * un * vn + q5 * vn * vn; if (lf < qlo) lf = qlo; else if (lf > qhi) lf = qhi;
+      const lb = Math.exp(lf); let ld = shadeAt(px / scale, py / scale) / lb - 1; if (ld < -.22) ld = -.22; else if (ld > .2) ld = .2; const lr = 1 + ld * dw;
+      let s = lb / qm * lr; s = 1 + light * (s - 1); if (s < .3) s = .3; else if (s > 1.7) s = 1.7;
+      const cov = Math.min(1, Math.max(0, R.d / fp + .5));
+      let r = jr * .9, gg = jg * .9, bb = jb * .9;
+      if (cov > 0) {
+        const id = R.id, tone = 1 + (((id >>> 8) & 255) / 255 - .5) * vary;
+        let lvl = Math.log2(fp * ppc) | 0; if (lvl < 0) lvl = 0; else if (lvl >= lv.length) lvl = lv.length - 1;
+        const T = lv[lvl], k = 1 << lvl;
+        let tx, ty;
+        if (single) { tx = R.lu / L * lv[0].w; ty = R.lv / Wd * lv[0].h; if (id & 1) { tx = lv[0].w - tx; ty = lv[0].h - ty; } }
+        else { tx = (R.lu + (id & 1023) / 1024 * mat.cm) * ppc; ty = (R.lv + ((id >>> 10) & 1023) / 1024 * mat.cm) * ppc; if (id & (1 << 21)) { tx = -tx; ty = -ty; } }
+        let X = Math.floor(tx / k) % T.w, Y = Math.floor(ty / k) % T.h; if (X < 0) X += T.w; if (Y < 0) Y += T.h;
+        const ti = (Y * T.w + X) * 4; let bev = 1; if (R.d < .12) bev = .9 + .1 * Math.max(0, R.d) / .12;
+        const m = tone * bev;
+        const tr = T.d[ti] * m, tg = T.d[ti + 1] * m, tb = T.d[ti + 2] * m;
+        r = r + (tr - r) * cov; gg = gg + (tg - gg) * cov; bb = bb + (tb - bb) * cov;
+      }
+      let hl = 0; if (gloss && s > 1.04) hl = gloss * (s - 1.04) * 150;
+      const oi = ((y + y0) * W + (x + x0)) * 4, al = ma / 255;
+      r = r * s + hl; gg = gg * s + hl; bb = bb * s + hl;
+      od[oi] += (Math.min(255, r) - od[oi]) * al; od[oi + 1] += (Math.min(255, gg) - od[oi + 1]) * al; od[oi + 2] += (Math.min(255, bb) - od[oi + 2]) * al;
+    }
+  }
+  return true;
+}
+function solve6(A) {
+  for (let c = 0; c < 6; c++) {
+    let p = c; for (let r = c + 1; r < 6; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+    [A[c], A[p]] = [A[p], A[c]]; const d = A[c][c] || 1e-12;
+    for (let r = 0; r < 6; r++) if (r !== c) { const f = A[r][c] / d; if (f) for (let k = c; k < 7; k++) A[r][k] -= f * A[c][k]; }
+  }
+  return A.map((row, k) => row[6] / (row[k] || 1e-12));
+}
+function fitLight(md, bw, bh, x0, y0, scale, Hi, surf) {
+  const [a, b, c, d, e, f, g, h, i] = Hi, step = Math.max(2, Math.round(Math.sqrt(bw * bh / 1400))), rows = [], ys = [];
+  for (let y = 0; y < bh; y += step) for (let x = 0; x < bw; x += step) {
+    if (md[(y * bw + x) * 4 + 3] < 200) continue;
+    const px = x + x0 + .5, py = y + y0 + .5, den = g * px + h * py + i, un = (a * px + b * py + c) / den * 2 / surf.w - 1, vn = (d * px + e * py + f) / den * 2 / surf.h - 1;
+    rows.push([1, un, vn, un * un, un * vn, vn * vn]); ys.push(Math.log(shadeAt(px / scale, py / scale)));
+  }
+  const n = ys.length;
+  if (n < 24) { const m = n ? ys.reduce((p, v) => p + v, 0) / n : 0; return { c: [m, 0, 0, 0, 0, 0], lo: m, hi: m, mean: Math.exp(m) }; }
+  const w = new Float64Array(n).fill(1), res = new Float64Array(n); let coef = null;
+  const val = (r, cf) => cf[0] + cf[1] * r[1] + cf[2] * r[2] + cf[3] * r[3] + cf[4] * r[4] + cf[5] * r[5];
+  for (let it = 0; it < 6; it++) {
+    const A = Array.from({ length: 6 }, () => new Float64Array(7));
+    for (let k = 0; k < n; k++) { const r = rows[k], wk = w[k]; for (let p = 0; p < 6; p++) { const rp = r[p] * wk; for (let q = 0; q < 6; q++) A[p][q] += rp * r[q]; A[p][6] += rp * ys[k]; } }
+    for (let p = 1; p < 6; p++) A[p][p] += n * (p < 3 ? 1e-4 : 3e-3);
+    coef = solve6(A);
+    for (let k = 0; k < n; k++) res[k] = ys[k] - val(rows[k], coef);
+    const abs = Array.from(res, Math.abs).sort((p, v) => p - v), sc = Math.max(.035, 1.5 * abs[n >> 1]);
+    for (let k = 0; k < n; k++) { const t = res[k] / sc; w[k] = 1 / (1 + t * t); }
+  }
+  const fv = rows.map(r => val(r, coef)).sort((p, v) => p - v), lo = fv[Math.floor(n * .02)], hi = fv[Math.min(n - 1, Math.floor(n * .98))];
+  let m = 0; for (const v of fv) m += Math.exp(Math.min(hi, Math.max(lo, v)));
+  return { c: coef, lo, hi, mean: m / n };
+}
+function render(scale = 1, retry = 0) {
+  if (!S.photo) return;
+  const base = baseData(scale), W = base.W, H = base.H;
+  const out = new ImageData(new Uint8ClampedArray(base.data.data), W, H);
+  let missing = false;
+  const order = [...S.surfaces.filter(s => s.kind === 'boden'), ...S.surfaces.filter(s => s.kind === 'wand')];
+  for (const s of order) if (s.on !== false && !drawSurface(out, W, H, s, scale)) missing = true;
+  if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
+  vctx.putImageData(out, 0, 0);
+  drawFurniture(vctx, scale);
+  resultFresh = false;
+  if (scale === 1) { resultCanvas = resultCanvas || canvasOf(W, H); resultCanvas.width = W; resultCanvas.height = H; resultCanvas.getContext('2d').drawImage(view, 0, 0); resultFresh = !missing; }
+  if (missing && retry < 2) loadNeeded().then(() => render(scale, retry + 1));
+}
+function drawFurniture(ctx, scale) {
+  if (S.sample) {
+    for (const slot of LAYER_ORDER) { const k = S.slots[slot]; if (k && layerImg[k]) ctx.drawImage(layerImg[k], 0, 0, S.photo.width * scale, S.photo.height * scale); }
+  } else {
+    for (const it of S.items) {
+      ctx.save();
+      if (!it.ownShadow) { ctx.shadowColor = 'rgba(0,0,0,.28)'; ctx.shadowBlur = 24 * scale; ctx.shadowOffsetY = 10 * scale; }
+      const x = it.x * scale, y = it.y * scale, w = it.w * scale, h = it.h * scale;
+      if (it.flip) { ctx.translate(x + w, y); ctx.scale(-1, 1); ctx.drawImage(it.img, 0, 0, w, h); } else ctx.drawImage(it.img, x, y, w, h);
+      ctx.restore();
+    }
+  }
+}
+function loadNeeded() {
+  const ids = new Set(S.surfaces.filter(s => s.on !== false).map(s => S.t[s.kind].mat));
+  const ps = [...ids].map(id => ensureTex(matById(id)));
+  if (ps.length) busy('Lade Material …');
+  return Promise.all(ps).then(() => busy(), e => { busy(); toast('Material konnte nicht geladen werden'); console.warn(e); });
+}
+let rq = 0, fullTimer = 0, resultFresh = false, dq = 1, slow = 0;
+function preview() { if (rq) return; rq = requestAnimationFrame(() => { rq = 0; render(.42); }); }
+function full() { clearTimeout(fullTimer); fullTimer = setTimeout(() => { cancelAnimationFrame(rq); rq = 0; const sc = S.step === 'ergebnis' ? 1 : dq, t0 = performance.now(); render(sc); const ms = performance.now() - t0; if (sc === dq && dq > .6) { slow = ms > 650 ? slow + 1 : 0; if (slow >= 2) { dq = dq === 1 && ms < 1100 ? .75 : .6; slow = 0; } } drawOverlay(); scheduleSave(); if (S.step === 'ergebnis') prepareShare(); }, 16); }
+
+/* ---------- Bühne & Overlay ---------- */
+function layout() {
+  if (!S.photo) return;
+  const W = S.photo.width, H = S.photo.height;
+  margin = S.step === 'flaechen' ? Math.round(.09 * Math.max(W, H)) : 0;
+  const cs = getComputedStyle(wrap), px = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight), py = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+  const bw = wrap.clientWidth - px;
+  if (innerWidth <= 900 && !document.body.classList.contains('full')) { const want = Math.round(Math.min(innerHeight * .7, bw * (H + 2 * margin) / (W + 2 * margin)) + py); if (Math.abs(wrap.clientHeight - want) > 1) wrap.style.height = want + 'px'; }
+  else if (wrap.style.height) wrap.style.height = '';
+  const bh = wrap.clientHeight - py;
+  disp = Math.max(.05, Math.min(bw / (W + 2 * margin), bh / (H + 2 * margin)));
+  stage.style.width = (W + 2 * margin) * disp + 'px'; stage.style.height = (H + 2 * margin) * disp + 'px';
+  Object.assign(view.style, { left: margin * disp + 'px', top: margin * disp + 'px', width: W * disp + 'px', height: H * disp + 'px' });
+  ovl.setAttribute('viewBox', `${-margin} ${-margin} ${W + 2 * margin} ${H + 2 * margin}`);
+  drawOverlay();
+}
+new ResizeObserver(() => layout()).observe(wrap);
+const NS = 'http://www.w3.org/2000/svg';
+function svgEl(tag, attrs, parent) { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); (parent || ovl).appendChild(e); return e; }
+function drawOverlay() {
+  ovl.replaceChildren();
+  if (!S.photo) return;
+  const r = 13 / disp, sw = 2 / disp;
+  if (S.step === 'flaechen') {
+    for (const s of S.surfaces) {
+      const sel = S.sel === s.id;
+      svgEl('polygon', { points: s.quad.map(p => p.join(',')).join(' '), fill: sel ? 'rgba(0,168,107,.16)' : 'rgba(255,255,255,.06)', stroke: sel ? '#00a86b' : '#fff', 'stroke-width': sel ? sw * 1.4 : sw, 'stroke-dasharray': sel ? '' : `${6 / disp} ${5 / disp}`, 'vector-effect': 'none' });
+    }
+    for (const hObj of S.holes) {
+      const sel = S.sel === hObj.id;
+      svgEl('polygon', { points: hObj.pts.map(p => p.join(',')).join(' '), fill: sel ? 'rgba(255,90,90,.22)' : 'rgba(255,90,90,.1)', stroke: '#ff6b6b', 'stroke-width': sw, 'stroke-dasharray': `${5 / disp} ${4 / disp}` });
+    }
+    const target = S.surfaces.find(s => s.id === S.sel) || S.holes.find(h => h.id === S.sel);
+    if (target) {
+      const pts = target.quad || target.pts;
+      pts.forEach(([x, y], k) => {
+        svgEl('circle', { cx: x, cy: y, r: r, fill: '#00a86b', stroke: '#fff', 'stroke-width': sw * 1.2 });
+        const t = svgEl('text', { x, y: y + r * .38, 'text-anchor': 'middle', 'font-size': r * 1.05, 'font-weight': 700, fill: '#fff', 'font-family': 'system-ui,sans-serif' }); t.textContent = k + 1;
+      });
+    }
+  } else if (S.step === 'moebel' && !S.sample) {
+    const it = S.items.find(x => x.id === S.selItem);
+    if (it) {
+      svgEl('rect', { x: it.x, y: it.y, width: it.w, height: it.h, fill: 'none', stroke: '#00a86b', 'stroke-width': sw * 1.3, 'stroke-dasharray': `${6 / disp} ${4 / disp}` });
+      svgEl('circle', { cx: it.x + it.w, cy: it.y + it.h, r, fill: '#00a86b', stroke: '#fff', 'stroke-width': sw * 1.2 });
+    }
+  }
+}
+function toPhoto(ev) { const pt = ovl.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY; const m = ovl.getScreenCTM(); if (!m) return [0, 0]; const q = pt.matrixTransform(m.inverse()); return [q.x, q.y]; }
+let drag = null;
+ovl.addEventListener('pointerdown', ev => {
+  if (!S.photo) return;
+  const [x, y] = toPhoto(ev), r = (ev.pointerType === 'touch' ? 34 : 22) / disp;
+  if (S.step === 'flaechen') {
+    const target = S.surfaces.find(s => s.id === S.sel) || S.holes.find(h => h.id === S.sel);
+    if (target) {
+      const pts = target.quad || target.pts; let best = -1, bd = r;
+      pts.forEach(([px, py], k) => { const dd = Math.hypot(px - x, py - y); if (dd < bd) { bd = dd; best = k; } });
+      if (best >= 0) { drag = { type: 'pt', pts, k: best }; ovl.setPointerCapture(ev.pointerId); showLoupe(ev, pts[best][0], pts[best][1]); return; }
+    }
+    const hole = [...S.holes].reverse().find(h => inPoly(h.pts, x, y));
+    if (hole) { S.sel = hole.id; drag = { type: 'poly', pts: hole.pts, last: [x, y] }; ovl.setPointerCapture(ev.pointerId); refreshSurfList(); drawOverlay(); return; }
+    const surf = [...S.surfaces].reverse().find(s => inPoly(s.quad, x, y));
+    if (surf) { S.sel = surf.id; refreshSurfList(); drawOverlay(); }
+  } else if (S.step === 'moebel' && !S.sample) {
+    const cur = S.items.find(i => i.id === S.selItem);
+    if (cur && Math.hypot(cur.x + cur.w - x, cur.y + cur.h - y) < r) { drag = { type: 'scale', it: cur }; ovl.setPointerCapture(ev.pointerId); return; }
+    const it = [...S.items].reverse().find(i => x >= i.x && x <= i.x + i.w && y >= i.y && y <= i.y + i.h);
+    S.selItem = it ? it.id : null; refreshItems(); drawOverlay();
+    if (it) { drag = { type: 'move', it, last: [x, y] }; ovl.setPointerCapture(ev.pointerId); }
+  } else if (S.step === 'fliesen') {
+    const hit = [...S.surfaces].reverse().find(s => s.on !== false && inPoly(surfacePoly(s, 1).poly, x, y));
+    if (hit && hit.kind !== S.kind) { S.kind = hit.kind; buildTilePane(); }
+  }
+});
+ovl.addEventListener('pointermove', ev => {
+  if (!drag) return;
+  const [x, y] = toPhoto(ev);
+  if (drag.type === 'pt') { drag.pts[drag.k] = [Math.round(x * 10) / 10, Math.round(y * 10) / 10]; showLoupe(ev, x, y); }
+  else if (drag.type === 'poly') { const [lx, ly] = drag.last; drag.pts.forEach(p => { p[0] += x - lx; p[1] += y - ly; }); drag.last = [x, y]; }
+  else if (drag.type === 'move') { const [lx, ly] = drag.last; drag.it.x += x - lx; drag.it.y += y - ly; drag.last = [x, y]; }
+  else if (drag.type === 'scale') { const it = drag.it, nw = Math.max(30, x - it.x); it.h = it.h * nw / it.w; it.w = nw; }
+  drawOverlay(); preview();
+});
+const endDrag = () => { loupe.hidden = true; if (drag) { drag = null; full(); } };
+const loupe = $('#loupe'), lctx = loupe.getContext('2d');
+function showLoupe(ev, x, y) {
+  const D = 150, r = D / 2 / (disp * 2.4), wr = wrap.getBoundingClientRect();
+  lctx.fillStyle = '#8a8f8c'; lctx.fillRect(0, 0, D, D); lctx.imageSmoothingQuality = 'high';
+  const sx0 = Math.max(0, x - r), sy0 = Math.max(0, y - r), sx1 = Math.min(S.photo.width, x + r), sy1 = Math.min(S.photo.height, y + r), k = D / (2 * r);
+  if (sx1 > sx0 && sy1 > sy0) lctx.drawImage(S.photo, sx0, sy0, sx1 - sx0, sy1 - sy0, (sx0 - x + r) * k, (sy0 - y + r) * k, (sx1 - sx0) * k, (sy1 - sy0) * k);
+  lctx.strokeStyle = '#fff'; lctx.lineWidth = 4; lctx.beginPath(); lctx.moveTo(D / 2 - 16, D / 2); lctx.lineTo(D / 2 + 16, D / 2); lctx.moveTo(D / 2, D / 2 - 16); lctx.lineTo(D / 2, D / 2 + 16); lctx.stroke();
+  lctx.strokeStyle = '#00a86b'; lctx.lineWidth = 2; lctx.stroke();
+  let lx = ev.clientX - wr.left - D / 2, ly = ev.clientY - wr.top - D - 46; if (ly < 4) ly = ev.clientY - wr.top + 56;
+  lx = Math.min(wr.width - D - 4, Math.max(4, lx)); loupe.style.left = lx + 'px'; loupe.style.top = ly + 'px'; loupe.hidden = false;
+}
+ovl.addEventListener('pointerup', endDrag); ovl.addEventListener('pointercancel', endDrag);
+
+/* ---------- Schritte ---------- */
+const HINTS = {
+  flaechen: () => S.sample ? 'Das Beispielbad ist schon eingemessen. Bei Kundenfotos hier die Ecken von Boden und Wänden setzen.' : 'Grüne Punkte auf die Ecken ziehen: Wand 1 unten links, 2 unten rechts, 3 oben rechts, 4 oben links. Boden: 1 hinten links, 2 hinten rechts, 3 vorne rechts, 4 vorne links. Punkte dürfen auch außerhalb des Fotos liegen.',
+  moebel: () => S.sample ? '' : 'Möbel antippen und ziehen. Mit dem grünen Punkt unten rechts die Größe ändern.',
+};
+function setStep(step) {
+  S.step = step;
+  $$('.tab').forEach(t => t.setAttribute('aria-selected', t.dataset.step === step));
+  $$('.pane').forEach(p => p.hidden = p.dataset.pane !== step);
+  if (step === 'flaechen') refreshSurfList();
+  if (step === 'fliesen') buildTilePane();
+  if (step === 'moebel') buildFurnPane();
+  if (step === 'ergebnis') { buildSummary(); buildVars(); prepareShare(); }
+  scheduleSave();
+  const h = HINTS[step] ? HINTS[step]() : ''; const hint = $('#hint'); hint.textContent = h; hint.hidden = !h;
+  ovl.style.pointerEvents = ['flaechen', 'moebel', 'fliesen'].includes(step) ? 'all' : 'none';
+  layout();
+}
+$$('.tab').forEach(t => t.addEventListener('click', () => setStep(t.dataset.step)));
+
+/* --- Foto */
+async function loadSceneAssets() {
+  if (!SCENE) SCENE = await (await fetch('beispiel/scene.json')).json();
+  await Promise.all(Object.keys(SCENE.layers).filter(k => !layerImg[k]).map(k => loadImg('beispiel/' + k + '.webp').then(i => layerImg[k] = i)));
+}
+async function useSample() {
+  busy('Lade Beispielbad …');
+  try {
+    await loadSceneAssets();
+    const img = await loadImg('beispiel/bad-leer.webp');
+    const c = canvasOf(img.width, img.height); c.getContext('2d').drawImage(img, 0, 0);
+    setPhoto(c, true);
+    S.surfaces = SCENE.surfaces.map(s => ({ ...s, quad: s.quad.map(p => [...p]), on: true }));
+    S.holes = SCENE.holes.map(h => ({ id: 'h' + (uid++), name: h.name, pts: h.pts.map(p => [...p]) }));
+    S.sel = S.surfaces[0].id; S.items = []; S.variants = [];
+    $('#pickSample').setAttribute('aria-pressed', 'true');
+    await loadNeeded(); busy(); render(1); layout();
+  } catch (e) { busy(); toast('Beispielbad konnte nicht geladen werden'); console.error(e); }
+}
+async function fileToCanvas(file, maxSide) {
+  let src;
+  try { src = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+  catch { const url = URL.createObjectURL(file); try { src = await loadImg(url); } finally { setTimeout(() => URL.revokeObjectURL(url), 5000); } }
+  const k = Math.min(1, maxSide / Math.max(src.width, src.height)), c = canvasOf(src.width * k, src.height * k);
+  const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, 0, c.width, c.height); return c;
+}
+$('#pickSample').addEventListener('click', async () => { await useSample(); setStep('fliesen'); });
+$('#photoIn').addEventListener('change', async ev => {
+  const file = ev.target.files[0]; ev.target.value = ''; if (!file) return;
+  busy('Foto wird vorbereitet …');
+  try {
+    const c = await fileToCanvas(file, 1600); setPhoto(c, false); c.toBlob(b => { if (S.photo === c) { S.photoBlob = b; scheduleSave(); } }, 'image/jpeg', .9);
+    const W = c.width, H = c.height;
+    S.surfaces = [
+      { id: 's' + (uid++), kind: 'boden', name: 'Boden', w: 200, h: 250, on: true, quad: [[.3 * W, .64 * H], [.7 * W, .64 * H], [.96 * W, .97 * H], [.04 * W, .97 * H]] },
+      { id: 's' + (uid++), kind: 'wand', name: 'Rückwand', w: 200, h: 200, on: true, quad: [[.3 * W, .64 * H], [.7 * W, .64 * H], [.7 * W, .1 * H], [.3 * W, .1 * H]] },
+    ];
+    S.holes = []; S.items = []; S.variants = []; S.sel = S.surfaces[0].id;
+    $('#pickSample').setAttribute('aria-pressed', 'false');
+    await loadNeeded(); busy(); render(1); setStep('flaechen');
+  } catch (e) { busy(); toast('Foto konnte nicht geöffnet werden'); console.error(e); }
+});
+
+/* --- Flächen */
+function refreshSurfList() {
+  const L = $('#surfList'); L.replaceChildren();
+  for (const s of S.surfaces) {
+    const el = document.createElement('div'); el.className = 'item'; el.setAttribute('aria-current', S.sel === s.id);
+    const l1 = s.kind === 'boden' ? 'Breite' : 'Breite', l2 = s.kind === 'boden' ? 'Tiefe' : 'Höhe';
+    el.innerHTML = `<b>${esc(s.name)}</b><button class="x" title="Fläche entfernen" aria-label="${esc(s.name)} entfernen">×</button>
+      <div class="dims"><label class="field">${l1} cm<input class="mini" type="number" min="20" max="2000" value="${s.w}" data-k="w" inputmode="decimal"></label>
+      <label class="field">${l2} cm<input class="mini" type="number" min="20" max="2000" value="${s.h}" data-k="h" inputmode="decimal"></label></div>`;
+    el.addEventListener('click', e => { if (e.target.tagName === 'INPUT') return; S.sel = s.id; refreshSurfList(); drawOverlay(); });
+    el.querySelector('.x').addEventListener('click', e => { e.stopPropagation(); S.surfaces = S.surfaces.filter(x => x !== s); if (S.sel === s.id) S.sel = S.surfaces[0]?.id || null; refreshSurfList(); full(); });
+    el.querySelectorAll('input').forEach(inp => inp.addEventListener('change', () => { const v = parseFloat(inp.value); if (v >= 20 && v <= 2000) { s[inp.dataset.k] = v; full(); } else inp.value = s[inp.dataset.k]; }));
+    L.appendChild(el);
+  }
+  for (const h of S.holes) {
+    const el = document.createElement('div'); el.className = 'item'; el.setAttribute('aria-current', S.sel === h.id);
+    el.innerHTML = `<b>Aussparung · ${esc(h.name)}</b><button class="x" aria-label="Aussparung entfernen">×</button><div class="dims"><button class="btn ghost" data-a="pt">Punkt +</button></div>`;
+    el.addEventListener('click', () => { S.sel = h.id; refreshSurfList(); drawOverlay(); });
+    el.querySelector('.x').addEventListener('click', e => { e.stopPropagation(); S.holes = S.holes.filter(x => x !== h); refreshSurfList(); full(); });
+    el.querySelector('[data-a=pt]').addEventListener('click', e => {
+      e.stopPropagation(); let bi = 0, bl = -1;
+      h.pts.forEach((p, k) => { const q = h.pts[(k + 1) % h.pts.length], l = Math.hypot(q[0] - p[0], q[1] - p[1]); if (l > bl) { bl = l; bi = k; } });
+      const p = h.pts[bi], q = h.pts[(bi + 1) % h.pts.length]; h.pts.splice(bi + 1, 0, [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]); S.sel = h.id; drawOverlay();
+    });
+    L.appendChild(el);
+  }
+  if (!S.surfaces.length) { const p = document.createElement('p'); p.textContent = 'Noch keine Fläche. Mit „+ Boden“ oder „+ Wand“ anlegen.'; L.appendChild(p); }
+}
+function centerQuad(fx, fy) { const W = S.photo.width, H = S.photo.height, cx = W / 2, cy = H / 2, w = W * fx / 2, h = H * fy / 2; return [[cx - w, cy + h], [cx + w, cy + h], [cx + w, cy - h], [cx - w, cy - h]]; }
+$('#addFloor').addEventListener('click', () => { if (!S.photo) return; const W = S.photo.width, H = S.photo.height; const s = { id: 's' + (uid++), kind: 'boden', name: 'Boden ' + (S.surfaces.filter(x => x.kind === 'boden').length + 1), w: 200, h: 200, on: true, quad: [[.3 * W, .62 * H], [.7 * W, .62 * H], [.9 * W, .95 * H], [.1 * W, .95 * H]] }; S.surfaces.push(s); S.sel = s.id; refreshSurfList(); full(); });
+$('#addWall').addEventListener('click', () => { if (!S.photo) return; const n = S.surfaces.filter(x => x.kind === 'wand').length + 1; const s = { id: 's' + (uid++), kind: 'wand', name: 'Wand ' + n, w: 200, h: 200, on: true, quad: centerQuad(.36, .5) }; S.surfaces.push(s); S.sel = s.id; refreshSurfList(); full(); });
+$('#addHole').addEventListener('click', () => { if (!S.photo) return; const h = { id: 'h' + (uid++), name: 'Bereich ' + (S.holes.length + 1), pts: centerQuad(.16, .22) }; S.holes.push(h); S.sel = h.id; refreshSurfList(); full(); });
+
+/* --- Fliesen */
+function chip(label, pressed, onClick, disabled) { const b = document.createElement('button'); b.className = 'chip'; b.textContent = label; b.setAttribute('aria-pressed', !!pressed); if (disabled) b.disabled = true; b.addEventListener('click', onClick); return b; }
+function changed() { buildTilePane(); loadNeeded().then(() => full()); }
+function buildTilePane() {
+  const st = S.t[S.kind], mat = matById(st.mat);
+  $$('#kindSeg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.kind === S.kind));
+  const M = $('#mats'); M.replaceChildren();
+  for (const m of MATS) {
+    const b = document.createElement('button'); b.className = 'mat'; b.setAttribute('aria-pressed', m.id === st.mat);
+    const i = document.createElement('i'); i.style.backgroundImage = `url("${m.thumb}")`; const sp = document.createElement('span'); sp.textContent = m.name;
+    b.append(i, sp);
+    b.addEventListener('click', () => {
+      st.mat = m.id; const [a, c] = m.fmt, land = st.fw >= st.fh; st.fw = land ? Math.max(a, c) : Math.min(a, c); st.fh = land ? Math.min(a, c) : Math.max(a, c);
+      if (S.kind === 'boden' && m.fmt[0] === m.fmt[1]) { st.fw = st.fh = m.fmt[0]; }
+      if (st.pat === 'fisch' && Math.max(st.fw, st.fh) / Math.min(st.fw, st.fh) < 2) st.pat = 'drittel';
+      changed();
+    });
+    const cell = document.createElement('div'); cell.className = 'cell'; cell.appendChild(b);
+    if (m.single) {
+      const x = document.createElement('button'); x.className = 'del'; x.textContent = '×'; x.setAttribute('aria-label', m.name + ' löschen');
+      x.addEventListener('click', async e => {
+        e.stopPropagation();
+        if (!(await ask('Fliese löschen?', `„${m.name}“ wird von diesem Tablet entfernt.`, 'Löschen'))) return;
+        try { await IDB.del(m.id); } catch (err) { /* nicht gespeichert */ }
+        const at = MATS.indexOf(m); if (at >= 0) MATS.splice(at, 1); texCache.delete(m.id);
+        for (const k of ['boden', 'wand']) if (S.t[k].mat === m.id) S.t[k] = { ...DEFAULTS.t[k] };
+        changed();
+      });
+      cell.appendChild(x);
+    }
+    M.appendChild(cell);
+  }
+  const add = document.createElement('label'); add.className = 'mat add'; add.tabIndex = 0; add.innerHTML = '<i>+</i><span>Eigene Fliese</span><input type="file" accept="image/*" class="vh">';
+  add.querySelector('input').addEventListener('change', onTileFile); M.appendChild(add);
+  $('#fmtNow').textContent = `· ${mat.name}, ${cmTxt(Math.min(st.fw, st.fh))} × ${cmTxt(Math.max(st.fw, st.fh))} cm`;
+  const F = $('#fmts'); F.replaceChildren();
+  for (const [a, c] of FORMATS) {
+    const on = Math.min(st.fw, st.fh) === a && Math.max(st.fw, st.fh) === c;
+    F.appendChild(chip(`${cmTxt(a)} × ${cmTxt(c)}`, on, () => { const land = st.fw >= st.fh; st.fw = land ? c : a; st.fh = land ? a : c; if (st.pat === 'fisch' && c / a < 2) st.pat = 'drittel'; changed(); }));
+  }
+  $('#fw').value = st.fw; $('#fh').value = st.fh;
+  const P = $('#pats'); P.replaceChildren(); const ratio = Math.max(st.fw, st.fh) / Math.min(st.fw, st.fh);
+  for (const [k, n] of PATTERNS) P.appendChild(chip(n, st.pat === k, () => { st.pat = k; changed(); }, k === 'fisch' && ratio < 2));
+  const J = $('#jws'); J.replaceChildren();
+  for (const w of JW) J.appendChild(chip(`${fmtN(w, w % 1 ? 1 : 0)} mm`, st.jw === w, () => { st.jw = w; changed(); }));
+  const C = $('#jcs'); C.replaceChildren();
+  for (const [n, col] of JC) { const b = document.createElement('button'); b.className = 'sw'; b.style.background = col; b.title = 'Fuge ' + n; b.setAttribute('aria-label', 'Fugenfarbe ' + n); b.setAttribute('aria-pressed', st.jc === n); b.addEventListener('click', () => { st.jc = n; changed(); }); C.appendChild(b); }
+  $('#wallOnly').hidden = S.kind !== 'wand';
+  const Hh = $('#hts'); Hh.replaceChildren();
+  for (const [k, n] of HEIGHTS) Hh.appendChild(chip(n, S.height === k, () => { S.height = k; changed(); }));
+  $('#light').value = Math.round(S.light * 100);
+}
+$$('#kindSeg button').forEach(b => b.addEventListener('click', () => { S.kind = b.dataset.kind; buildTilePane(); }));
+function setDim(k, el) { const v = parseFloat(String(el.value).replace(',', '.')); const st = S.t[S.kind]; if (v >= 2 && v <= 320) { st[k] = v; if (st.pat === 'fisch' && Math.max(st.fw, st.fh) / Math.min(st.fw, st.fh) < 2) st.pat = 'kreuz'; changed(); } else el.value = st[k]; }
+$('#fw').addEventListener('change', e => setDim('fw', e.target)); $('#fh').addEventListener('change', e => setDim('fh', e.target));
+$('#rot').addEventListener('click', () => { const st = S.t[S.kind];[st.fw, st.fh] = [st.fh, st.fw]; changed(); });
+$('#light').addEventListener('input', e => { S.light = e.target.value / 100; preview(); });
+$('#light').addEventListener('change', () => full());
+
+/* Eigene Fliesen (bleiben per IndexedDB auf dem Gerät) */
+const IDB = {
+  db: null,
+  open() {
+    if (this.db) return Promise.resolve(this.db);
+    return new Promise((res, rej) => {
+      try {
+        const r = indexedDB.open('badplaner', 2);
+        r.onupgradeneeded = () => { const db = r.result; if (!db.objectStoreNames.contains('tiles')) db.createObjectStore('tiles', { keyPath: 'id' }); if (!db.objectStoreNames.contains('session')) db.createObjectStore('session'); };
+        r.onsuccess = () => res(this.db = r.result); r.onerror = () => rej(r.error);
+      } catch (e) { rej(e); }
+    });
+  },
+  req(store, mode, fn) { return this.open().then(db => new Promise((res, rej) => { const t = db.transaction(store, mode), q = fn(t.objectStore(store)); t.oncomplete = () => res(q && q.result); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); })); },
+  all() { return this.req('tiles', 'readonly', st => st.getAll()); },
+  put(rec) { return this.req('tiles', 'readwrite', st => st.put(rec)); },
+  del(id) { return this.req('tiles', 'readwrite', st => st.delete(id)); },
+  getS(k) { return this.req('session', 'readonly', st => st.get(k)); },
+  putS(k, v) { return this.req('session', 'readwrite', st => st.put(v, k)); },
+  delS(k) { return this.req('session', 'readwrite', st => st.delete(k)); },
+};
+function addCustomMat(rec, canvas) {
+  const m = { id: rec.id, name: rec.name, fin: 'eigene', single: true, fmt: [rec.fw, rec.fh], canvas, thumb: rec.thumb, v: .02 };
+  const at = MATS.findIndex(x => x.id === m.id); if (at >= 0) MATS[at] = m; else MATS.unshift(m); return m;
+}
+let pendingTile = null;
+async function onTileFile(ev) {
+  const file = ev.target.files[0]; ev.target.value = ''; if (!file) return;
+  try {
+    let c = await fileToCanvas(file, 1400);
+    if (c.height > c.width) { const r = canvasOf(c.height, c.width), g = r.getContext('2d'); g.translate(r.width, 0); g.rotate(Math.PI / 2); g.drawImage(c, 0, 0); c = r; }
+    pendingTile = c; $('#tilePrev').src = c.toDataURL('image/jpeg', .85); $('#tileName').value = file.name.replace(/\.[^.]+$/, '').slice(0, 60);
+    const st = S.t[S.kind]; $('#tileW').value = Math.min(st.fw, st.fh); $('#tileH').value = Math.max(st.fw, st.fh);
+    $('#tileDlg').showModal();
+  } catch (e) { toast('Bild konnte nicht geöffnet werden'); }
+}
+$('#tileDlg').addEventListener('close', async () => {
+  if ($('#tileDlg').returnValue !== 'ok' || !pendingTile) return;
+  const a = parseFloat($('#tileW').value), b = parseFloat($('#tileH').value);
+  if (!(a >= 2 && b >= 2)) { toast('Bitte gültiges Format eintragen'); return; }
+  const fw = Math.min(a, b), fh = Math.max(a, b), name = $('#tileName').value.trim() || 'Eigene Fliese';
+  const th = canvasOf(160, 160); th.getContext('2d').drawImage(pendingTile, 0, 0, 160, 160);
+  const rec = { id: 'eigen-' + Date.now(), name, fw, fh, thumb: th.toDataURL('image/jpeg', .8) };
+  const m = addCustomMat(rec, pendingTile);
+  const st = S.t[S.kind], land = st.fw >= st.fh; st.mat = m.id; st.fw = land ? fh : fw; st.fh = land ? fw : fh; if (fw === fh) st.fw = st.fh = fw;
+  changed();
+  try { const blob = await new Promise(r => pendingTile.toBlob(r, 'image/jpeg', .9)); await IDB.put({ ...rec, blob }); toast('Fliese gespeichert (auf diesem Gerät)'); }
+  catch (e) { toast('Fliese nur für diese Sitzung verfügbar'); }
+  pendingTile = null;
+});
+async function restoreTiles() {
+  try {
+    const recs = await IDB.all();
+    for (const r of recs.sort((a, b) => a.id < b.id ? -1 : 1)) { const c = await fileToCanvas(r.blob, 1400); addCustomMat(r, c); }
+    if (recs.length && S.step === 'fliesen') buildTilePane();
+  } catch (e) { /* kein Speicher verfügbar */ }
+}
+
+/* --- Möbel */
+function cropLayer(key) {
+  const [x0, y0, x1, y1] = SCENE.layers[key], c = canvasOf(x1 - x0, y1 - y0);
+  c.getContext('2d').drawImage(layerImg[key], x0, y0, x1 - x0, y1 - y0, 0, 0, x1 - x0, y1 - y0); return c;
+}
+function addItem(img, name, ownShadow, extra) {
+  const W = S.photo.width, H = S.photo.height, w = Math.min(W * .3, img.width * (W / 1600) * 1.2), h = w * img.height / img.width;
+  const it = { id: 'm' + (uid++), name, img, ownShadow, x: (W - w) / 2, y: Math.max(0, (H - h) / 2), w, h, flip: false, ...(extra || {}) };
+  S.items.push(it); S.selItem = it.id; refreshItems(); full();
+}
+const ANCHOR = { waschtisch: ['wand', 'wand-hinten', 'c'], spiegel: ['wand', 'wand-hinten', 'c'], wc: ['boden', 'boden', 'b'], dusche: ['boden', 'boden', 'b'] };
+const surfH = s => homography([[0, 0], [s.w, 0], [s.w, s.h], [0, s.h]], s.quad);
+function smartPlace(k, slotId) { // Position und Größe aus dem Beispielbad auf die eingemessene Fläche des Fotos übertragen
+  try {
+    const [kind, sid, mode] = ANCHOR[slotId], ss = SCENE.surfaces.find(s => s.id === sid), cs = S.surfaces.find(s => s.kind === kind && s.on !== false);
+    if (!ss || !cs) return {};
+    const [x0, y0, x1, y1] = SCENE.layers[k], ax = (x0 + x1) / 2, ay = mode === 'b' ? y1 : (y0 + y1) / 2;
+    const Hs = surfH(ss), Hc = surfH(cs), [u, v] = apply(inv3(Hs), [ax, ay]);
+    const u2 = Math.min(cs.w, Math.max(0, u / ss.w * cs.w)), v2 = Math.min(cs.h, Math.max(0, kind === 'wand' ? v : v / ss.h * cs.h));
+    const loc = (H, p) => { const p1 = apply(H, [p[0] - 5, p[1]]), p2 = apply(H, [p[0] + 5, p[1]]); return Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) / 10; };
+    const kf = loc(Hc, [u2, v2]) / loc(Hs, [u, v]); if (!(kf > .15 && kf < 6)) return {};
+    const [cx, cy] = apply(Hc, [u2, v2]), w = (x1 - x0) * kf, h = (y1 - y0) * kf;
+    return { x: cx - w / 2, y: mode === 'b' ? cy - h : cy - h / 2, w, h };
+  } catch (e) { return {}; }
+}
+function buildFurnPane() {
+  const box = $('#furn'); box.replaceChildren();
+  $('#furnHelp').textContent = S.sample ? 'Für jeden Bereich ein Modell wählen. Die Möbel sitzen schon an der richtigen Stelle.' : 'Modell antippen, dann im Bild an die richtige Stelle ziehen und die Größe anpassen.';
+  for (const slot of SLOTS) {
+    const h = document.createElement('h3'); h.textContent = slot.name; box.appendChild(h);
+    const row = document.createElement('div'); row.className = 'chips';
+    for (const [k, n] of slot.opts) {
+      if (S.sample) row.appendChild(chip(n, S.slots[slot.id] === k, () => { S.slots[slot.id] = k; buildFurnPane(); full(); }));
+      else row.appendChild(chip('+ ' + n, false, () => { if (!SCENE || !layerImg[k]) { toast('Beispielmöbel noch nicht geladen'); return; } addItem(cropLayer(k), slot.name + ' · ' + n, true, { layer: k, ...smartPlace(k, slot.id) }); }));
+    }
+    if (S.sample) row.appendChild(chip('ohne', !S.slots[slot.id], () => { S.slots[slot.id] = null; buildFurnPane(); full(); }));
+    box.appendChild(row);
+  }
+  refreshItems();
+}
+function refreshItems() {
+  const L = $('#furnItems'); L.replaceChildren(); if (S.sample) return;
+  for (const it of S.items) {
+    const el = document.createElement('div'); el.className = 'item'; el.setAttribute('aria-current', S.selItem === it.id);
+    el.innerHTML = `<b>${esc(it.name)}</b><button class="x" aria-label="Entfernen">×</button><div class="dims"><button class="btn ghost" data-a="flip">Spiegeln</button><button class="btn ghost" data-a="front">Nach vorne</button></div>`;
+    el.addEventListener('click', () => { S.selItem = it.id; refreshItems(); drawOverlay(); });
+    el.querySelector('.x').addEventListener('click', e => { e.stopPropagation(); S.items = S.items.filter(x => x !== it); refreshItems(); full(); });
+    el.querySelector('[data-a=flip]').addEventListener('click', e => { e.stopPropagation(); it.flip = !it.flip; full(); });
+    el.querySelector('[data-a=front]').addEventListener('click', e => { e.stopPropagation(); S.items = S.items.filter(x => x !== it).concat(it); full(); });
+    L.appendChild(el);
+  }
+}
+function removeWhiteBg(c) {
+  const g = c.getContext('2d', { willReadFrequently: true }), W = c.width, H = c.height, im = g.getImageData(0, 0, W, H), d = im.data;
+  let hasAlpha = false; for (let i = 3; i < d.length; i += 4 * 97) if (d[i] < 250) { hasAlpha = true; break; }
+  if (hasAlpha) return c;
+  const seen = new Uint8Array(W * H), stack = [];
+  const white = k => { const i = k * 4, r = d[i], gg = d[i + 1], b = d[i + 2]; return r > 228 && gg > 228 && b > 228 && Math.max(r, gg, b) - Math.min(r, gg, b) < 18; };
+  for (let x = 0; x < W; x++) { stack.push(x, (H - 1) * W + x); } for (let y = 0; y < H; y++) { stack.push(y * W, y * W + W - 1); }
+  while (stack.length) { const k = stack.pop(); if (seen[k] || !white(k)) continue; seen[k] = 1; d[k * 4 + 3] = 0; const x = k % W, y = (k / W) | 0; if (x > 0) stack.push(k - 1); if (x < W - 1) stack.push(k + 1); if (y > 0) stack.push(k - W); if (y < H - 1) stack.push(k + W); }
+  for (let k = 0; k < W * H; k++) if (!seen[k]) { const x = k % W, y = (k / W) | 0; if ((x > 0 && seen[k - 1]) || (x < W - 1 && seen[k + 1]) || (y > 0 && seen[k - W]) || (y < H - 1 && seen[k + W])) d[k * 4 + 3] = 140; }
+  g.putImageData(im, 0, 0); return c;
+}
+$('#furnIn').addEventListener('change', async ev => {
+  const file = ev.target.files[0]; ev.target.value = ''; if (!file) return;
+  if (S.sample) { toast('Eigene Möbel gehen bei eigenen Fotos. Beispielbad nutzt feste Modelle.'); return; }
+  try { const c = removeWhiteBg(await fileToCanvas(file, 1200)); const blob = await new Promise(r => c.toBlob(r, 'image/png')); addItem(c, file.name.replace(/\.[^.]+$/, '').slice(0, 40), false, { blob }); }
+  catch (e) { toast('Bild konnte nicht geöffnet werden'); }
+});
+
+/* --- Ergebnis */
+function areas() {
+  const fl = S.surfaces.filter(s => s.kind === 'boden' && s.on !== false).reduce((a, s) => a + s.w * s.h / 1e4, 0);
+  const wa = S.surfaces.filter(s => s.kind === 'wand' && s.on !== false).reduce((a, s) => a + s.w * (S.height === 'voll' ? s.h : Math.min(s.h, S.height)) / 1e4, 0);
+  return { fl, wa };
+}
+function descr(kind) {
+  const st = S.t[kind], m = matById(st.mat), pat = PATTERNS.find(p => p[0] === st.pat)[1];
+  return { m, line: `${m.name}, ${cmTxt(Math.min(st.fw, st.fh))} × ${cmTxt(Math.max(st.fw, st.fh))} cm, ${pat}, Fuge ${fmtN(st.jw, st.jw % 1 ? 1 : 0)} mm ${st.jc}`, waste: st.pat === 'fisch' ? 1.15 : 1.1 };
+}
+function furnList() { return S.sample ? LAYER_ORDER.map(k => S.slots[k]).filter(Boolean).map(k => OPT_NAME[k]) : S.items.map(i => i.name); }
+function buildSummary() {
+  const { fl, wa } = areas(), b = descr('boden'), w = descr('wand'), f = furnList();
+  const hTxt = S.height === 'voll' ? 'raumhoch' : 'bis ' + fmtN(S.height / 100, 2) + ' m';
+  $('#sum').innerHTML = `
+   <div><b>Boden</b><strong>${esc(b.line)}</strong><div style="padding:6px 0 0;border:0"><span class="big">${fmtN(fl * b.waste)} m²</span> <span class="note">inkl. Verschnitt · Fläche ${fmtN(fl)} m²</span></div></div>
+   <div><b>Wand (${hTxt})</b><strong>${esc(w.line)}</strong><div style="padding:6px 0 0;border:0"><span class="big">${fmtN(wa * w.waste)} m²</span> <span class="note">inkl. Verschnitt · Fläche ${fmtN(wa)} m²</span></div></div>
+   <div><b>Möbel</b><strong>${f.length ? f.map(esc).join('<br>') : 'keine'}</strong></div>`;
+}
+function summaryText() {
+  const { fl, wa } = areas(), b = descr('boden'), w = descr('wand'), f = furnList(), d = new Date().toLocaleDateString('de-DE');
+  const hTxt = S.height === 'voll' ? 'raumhoch' : 'bis ' + fmtN(S.height / 100, 2) + ' m';
+  return [`Badplanung vom ${d}`, `Boden: ${b.line} – ${fmtN(fl)} m², mit Verschnitt ${fmtN(fl * b.waste)} m²`, `Wand (${hTxt}): ${w.line} – ${fmtN(wa)} m², mit Verschnitt ${fmtN(wa * w.waste)} m²`, `Möbel: ${f.length ? f.join('; ') : 'keine'}`, 'Flächen ohne Abzug von Fenstern und Türen. Ersetzt kein Aufmaß.'].join('\n');
+}
+$('#copy').addEventListener('click', () => { navigator.clipboard?.writeText(summaryText()).then(() => toast('Zusammenfassung kopiert'), () => toast('Kopieren ist hier nicht möglich')) ?? toast('Kopieren ist hier nicht möglich'); });
+let shareBlob = null;
+const fileName = () => { const d = new Date(), p = n => String(n).padStart(2, '0'); return `Badplanung-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}.jpg`; };
+async function prepareShare() {
+  if (!S.photo) return;
+  if (!resultFresh) render(1);
+  const c = resultCanvas; shareBlob = null;
+  const b = await new Promise(r => c.toBlob(r, 'image/jpeg', .9));
+  if (c === resultCanvas) shareBlob = b;
+}
+async function downloadBlob(blob, name) {
+  if (dl) { try { await dl.save({ filename: name, data: blob }); toast('Bild gespeichert'); } catch (e) { if (!e || e.code !== 'declined') toast('Speichern ist hier nicht möglich'); } return; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000); toast('Bild gespeichert');
+}
+$('#share').addEventListener('click', () => {
+  if (!shareBlob) { toast('Bild wird vorbereitet, bitte nochmal tippen'); prepareShare(); return; }
+  const name = fileName(), text = summaryText(), file = new File([shareBlob], name, { type: 'image/jpeg' });
+  let can = false; try { can = !!(navigator.canShare && navigator.canShare({ files: [file] })); } catch (e) { can = false; }
+  if (can && !dl) { try { navigator.clipboard?.writeText(text).catch(() => { }); } catch (e) { /* egal */ } navigator.share({ files: [file], text, title: 'Ihre Badplanung' }).catch(e => { if (e && e.name !== 'AbortError') toast('Teilen nicht möglich'); }); return; }
+  downloadBlob(shareBlob, name).then(() => navigator.clipboard?.writeText(text).then(() => toast('Bild gespeichert, Text kopiert'), () => { }));
+});
+$('#save2').addEventListener('click', async () => { if (!S.photo) return; if (!shareBlob) await prepareShare(); if (shareBlob) downloadBlob(shareBlob, fileName()); });
+
+/* --- Varianten (höchstens 3) zum Vergleichen */
+const packItems = items => items.map(i => ({ name: i.name, ownShadow: i.ownShadow, x: i.x, y: i.y, w: i.w, h: i.h, flip: i.flip, layer: i.layer || null, blob: i.blob || null }));
+async function unpackItems(arr) {
+  const out = [];
+  for (const i of arr || []) { let img = null; if (i.layer && layerImg[i.layer]) img = cropLayer(i.layer); else if (i.blob) img = removeWhiteBg(await fileToCanvas(i.blob, 1200)); if (img) out.push({ ...i, id: 'm' + (uid++), img }); }
+  return out;
+}
+const settingsCopy = o => JSON.parse(JSON.stringify({ t: o.t, height: o.height, light: o.light, slots: o.slots }));
+function buildVars() {
+  const box = $('#vars'); box.replaceChildren();
+  S.variants.forEach((v, n) => {
+    const cell = document.createElement('div'); cell.className = 'cell';
+    const b = document.createElement('button'); b.className = 'mat'; const im = document.createElement('img'); im.src = v.thumb; im.alt = ''; const sp = document.createElement('span'); sp.textContent = 'Variante ' + (n + 1); b.append(im, sp);
+    b.addEventListener('click', async () => {
+      Object.assign(S, settingsCopy(v)); S.items = v.items.map(i => ({ ...i, id: 'm' + (uid++) })); S.selItem = null;
+      await loadNeeded(); render(1); buildSummary(); prepareShare(); scheduleSave(); toast('Variante ' + (n + 1) + ' geladen');
+    });
+    const x = document.createElement('button'); x.className = 'del'; x.textContent = '×'; x.setAttribute('aria-label', 'Variante ' + (n + 1) + ' entfernen');
+    x.addEventListener('click', e => { e.stopPropagation(); S.variants.splice(n, 1); buildVars(); scheduleSave(); });
+    cell.append(b, x); box.appendChild(cell);
+  });
+  $('#addVar').disabled = S.variants.length >= 3; $('#addVar').textContent = S.variants.length >= 3 ? 'Höchstens 3 Varianten' : 'Diese Variante merken';
+}
+$('#addVar').addEventListener('click', () => {
+  if (!S.photo || S.variants.length >= 3) return;
+  if (!resultFresh) render(1);
+  const th = canvasOf(320, 200), k = Math.max(320 / resultCanvas.width, 200 / resultCanvas.height), w = resultCanvas.width * k, h = resultCanvas.height * k;
+  th.getContext('2d').drawImage(resultCanvas, (320 - w) / 2, (200 - h) / 2, w, h);
+  S.variants.push({ id: 'v' + Date.now(), thumb: th.toDataURL('image/jpeg', .8), ...settingsCopy(S), items: S.items.map(i => ({ ...i })) });
+  buildVars(); scheduleSave(); toast('Variante ' + S.variants.length + ' gemerkt');
+});
+
+/* --- Automatisch speichern / wiederherstellen */
+let saveTimer = 0, restoring = false;
+function scheduleSave() { if (restoring) return; clearTimeout(saveTimer); saveTimer = setTimeout(saveSession, 700); }
+async function saveSession() {
+  if (!S.photo || (!S.sample && !S.photoBlob)) return;
+  const data = {
+    v: 1, at: Date.now(), sample: S.sample, photo: S.sample ? null : S.photoBlob, surfaces: S.surfaces, holes: S.holes, t: S.t, height: S.height, light: S.light, slots: S.slots, step: S.step, kind: S.kind,
+    items: packItems(S.items), variants: S.variants.map(v => ({ id: v.id, thumb: v.thumb, t: v.t, height: v.height, light: v.light, slots: v.slots, items: packItems(v.items) })),
+  };
+  try { await IDB.putS('current', data); } catch (e) { /* kein Speicher */ }
+}
+async function restoreSession() {
+  let d = null; try { d = await IDB.getS('current'); } catch (e) { return false; }
+  if (!d) return false;
+  restoring = true;
+  try {
+    await loadSceneAssets();
+    if (d.sample) await useSample(); else { const c = await fileToCanvas(d.photo, 1600); setPhoto(c, false, d.photo); }
+    Object.assign(S, { surfaces: d.surfaces, holes: d.holes, t: d.t, height: d.height, light: d.light, slots: d.slots, kind: d.kind || 'boden' });
+    for (const k of ['boden', 'wand']) if (!MATS.some(m => m.id === S.t[k].mat)) S.t[k] = { ...DEFAULTS.t[k] };
+    S.items = await unpackItems(d.items); S.variants = [];
+    for (const v of d.variants || []) S.variants.push({ ...v, items: await unpackItems(v.items) });
+    S.sel = S.surfaces[0]?.id || null; S.selItem = null;
+    await loadNeeded(); render(1);
+    return d.step || 'fliesen';
+  } catch (e) { console.warn('Planung nicht wiederhergestellt', e); return false; }
+  finally { restoring = false; }
+}
+function ask(title, text, yes = 'OK') {
+  return new Promise(res => {
+    const d = $('#askDlg'); $('#askTitle').textContent = title; $('#askText').textContent = text; $('#askYes').textContent = yes; d.returnValue = '';
+    d.addEventListener('close', () => res(d.returnValue === 'yes'), { once: true }); d.showModal();
+  });
+}
+$('#newPlan').addEventListener('click', async () => {
+  if (!(await ask('Neue Planung starten?', 'Die aktuelle Planung wird auf diesem Tablet gelöscht. Eigene Fliesen bleiben erhalten.', 'Neu starten'))) return;
+  const D = JSON.parse(JSON.stringify(DEFAULTS)); Object.assign(S, { t: D.t, height: D.height, light: D.light, slots: D.slots, items: [], kind: 'boden', selItem: null });
+  try { await IDB.delS('current'); } catch (e) { /* egal */ }
+  await useSample(); setStep('foto');
+});
+const VERSION_TXT = 'Prototyp 2 · Stand 28.11.2026';
+let installEvt = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; $('#installBtn').hidden = false; });
+$('#installBtn').addEventListener('click', async () => { if (!installEvt) return; installEvt.prompt(); try { await installEvt.userChoice; } catch (e) { /* egal */ } installEvt = null; $('#installBtn').hidden = true; });
+window.addEventListener('appinstalled', () => { $('#installBtn').hidden = true; toast('App installiert'); });
+let wake = null;
+const keepAwake = async () => { try { if (!wake && navigator.wakeLock && document.visibilityState === 'visible') { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; }); } } catch (e) { /* nicht erlaubt */ } };
+document.addEventListener('visibilitychange', keepAwake); document.addEventListener('pointerdown', keepAwake, { once: true });
+$('#helpBtn').addEventListener('click', () => { $('#ver').textContent = VERSION_TXT; $('#helpDlg').showModal(); });
+
+/* --- Vorher/Nachher, Vollbild */
+const cmp = $('#cmp');
+const showBefore = () => { if (!S.photo) return; vctx.drawImage(S.photo, 0, 0, view.width, view.height); };
+const showAfter = () => { if (resultFresh && view.width === resultCanvas.width) vctx.drawImage(resultCanvas, 0, 0); else render(S.step === 'ergebnis' ? 1 : dq); };
+cmp.addEventListener('pointerdown', e => { e.preventDefault(); showBefore(); });
+['pointerup', 'pointerleave', 'pointercancel'].forEach(t => cmp.addEventListener(t, showAfter));
+cmp.addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); showBefore(); } });
+cmp.addEventListener('keyup', showAfter);
+$('#fs').addEventListener('click', async () => {
+  const on = !document.body.classList.contains('full');
+  document.body.classList.toggle('full', on); $('#fs').querySelector('.l').textContent = on ? 'Zurück' : 'Vollbild';
+  try { if (on && !document.fullscreenElement) await document.documentElement.requestFullscreen?.(); else if (!on && document.fullscreenElement) await document.exitFullscreen(); } catch (e) { /* Vollbild nicht erlaubt: Präsentationsansicht reicht */ }
+  setTimeout(layout, 60);
+});
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && document.body.classList.contains('full')) { document.body.classList.remove('full'); $('#fs').querySelector('.l').textContent = 'Vollbild'; setTimeout(layout, 60); } });
+
+$$('label[tabindex]').forEach(l => l.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); l.querySelector('input')?.click(); } }));
+document.addEventListener('keydown', e => { if (e.target.closest && e.target.closest('.mat.add') && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.target.querySelector('input')?.click(); } });
+
+/* ---------- Start ---------- */
+(async () => {
+  try { navigator.storage?.persist?.().catch(() => { }); } catch (e) { /* egal */ }
+  await restoreTiles();
+  const step = await restoreSession();
+  if (step) setStep(step); else { await useSample(); setStep('fliesen'); }
+  try { if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) { const had = !!navigator.serviceWorker.controller; navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) toast('Neue Version geladen – App einmal schließen und neu öffnen'); }); navigator.serviceWorker.register('sw.js').catch(() => { }); } } catch (e) { /* z. B. in der Claude-Vorschau */ }
+  let seen = false; try { seen = localStorage.getItem('badplaner-hilfe') === '1'; localStorage.setItem('badplaner-hilfe', '1'); } catch (e) { seen = true; }
+  if (!seen) { $('#ver').textContent = VERSION_TXT; $('#helpDlg').showModal(); }
+  if (window.claude && typeof window.claude.use === 'function') window.claude.use('downloads').then(d => { dl = d; }, () => { });
+})();
+}

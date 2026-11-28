@@ -1,0 +1,11 @@
+BadMix Badplaner – Prototyp 2 (Stand 28.11.2026)
+
+Diese Dateien sind eine fertige Web-App. Sie müssen auf einem Webserver mit HTTPS liegen
+(z. B. GitHub Pages oder euer Webspace). Danach auf dem Tablet die Adresse öffnen und
+"Zum Home-Bildschirm" (iPad, Safari) bzw. "App installieren" (Android, Chrome) wählen.
+
+Die App funktioniert danach auch offline. Planungen, Kundenfotos und eigene Fliesen bleiben
+nur auf dem jeweiligen Tablet.
+
+Neue Version einspielen: Dateien ersetzen und in sw.js die Zeile VERSION ändern.
+Schrift: Schibsted Grotesk, SIL Open Font License (fonts/LICENSE-OFL.txt).

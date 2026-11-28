@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BadMix Badplaner</title>
+<meta name="theme-color" content="#ffffff">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Badplaner">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icons/favicon-64.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<style>
+@font-face{font-family:"Schibsted Grotesk";font-weight:400;font-display:swap;src:url(fonts/schibsted-grotesk-latin-400-normal.woff2) format("woff2")}
+@font-face{font-family:"Schibsted Grotesk";font-weight:500;font-display:swap;src:url(fonts/schibsted-grotesk-latin-500-normal.woff2) format("woff2")}
+@font-face{font-family:"Schibsted Grotesk";font-weight:700;font-display:swap;src:url(fonts/schibsted-grotesk-latin-700-normal.woff2) format("woff2")}
+@font-face{font-family:"Schibsted Grotesk";font-weight:800;font-display:swap;src:url(fonts/schibsted-grotesk-latin-800-normal.woff2) format("woff2")}
+/* VOICE: ruhiges Werkzeug für das Beratungsgespräch, das Bad ist der Star.
+   IDEA: ein Musterbrett im Showroom – links die große Wandfläche, rechts die Musterkarten.
+   PICTURE: das gerenderte Bad selbst, so groß wie möglich.
+   COLOUR and TYPE: Weiß, Tinte, ein klares Smaragdgrün als Auswahlfarbe; Schibsted Grotesk.
+   LAYOUT: Bühne links (Tablet quer), Bedienleiste rechts; unter 900px gestapelt. */
+:root{color-scheme:light dark;
+ --bg:light-dark(#ffffff,#0d1310);--ink:light-dark(#121614,#edf2ef);--mute:light-dark(#5d6661,#9aa59f);
+ --line:light-dark(#e3e6e4,#25302b);--soft:light-dark(#f3f5f4,#151d19);--stage:light-dark(#e7e9e7,#060908);
+ --acc:#00a86b;--acc-ink:light-dark(#007a4e,#3fd69d);--acc-soft:light-dark(#e2f6ed,#0f2a1f);--warn:light-dark(#b3261e,#ff8a80)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip}
+button,input,select{font:inherit;color:inherit}
+.app{display:grid;grid-template-columns:minmax(0,1fr) 390px;grid-template-rows:auto minmax(0,1fr);height:100vh;height:100dvh}
+header{grid-column:1/-1;display:flex;align-items:center;gap:12px;padding:max(10px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) 10px max(16px,env(safe-area-inset-left));border-bottom:1px solid var(--line);flex-wrap:wrap}
+header h1{font-size:20px;font-weight:800;margin:0;letter-spacing:-.01em;margin-right:auto}
+header h1 span{color:var(--acc-ink)}
+.tool{display:flex;gap:8px;flex-wrap:wrap}
+.btn{min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--bg);cursor:pointer;font-weight:500;display:inline-flex;align-items:center;gap:8px;justify-content:center;touch-action:manipulation}
+.btn:hover{border-color:var(--mute)}
+.btn:focus-visible,.chip:focus-visible,.card:focus-visible,.tab:focus-visible,.sw:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.btn.primary{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:700}
+.btn.ghost{border-color:transparent;background:var(--soft)}
+.btn[hidden]{display:none}
+.stagewrap{position:relative;background:var(--stage);display:flex;align-items:center;justify-content:center;overflow:hidden;padding:14px}
+#stage{position:relative;touch-action:none;user-select:none;-webkit-user-select:none}
+#view{position:absolute;display:block;box-shadow:0 10px 40px rgba(0,0,0,.18);border-radius:4px;background:#ccc}
+#ovl{position:absolute;inset:0;width:100%;height:100%;overflow:hidden}
+#loupe{position:absolute;width:150px;height:150px;border-radius:50%;border:3px solid #fff;box-shadow:0 6px 24px rgba(0,0,0,.35);pointer-events:none;z-index:3}
+.mat img{display:block;width:100%;aspect-ratio:16/10;object-fit:cover}
+#vars .del{width:32px;height:32px;font-size:16px}
+.busy{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--bg);padding:10px 16px;border-radius:999px;font-size:14px;box-shadow:0 4px 18px rgba(0,0,0,.15)}
+.hint{position:absolute;left:14px;right:14px;bottom:14px;margin:auto;max-width:640px;background:color-mix(in srgb,var(--bg) 92%,transparent);border-radius:12px;padding:10px 14px;font-size:14px;line-height:1.4;box-shadow:0 4px 18px rgba(0,0,0,.12);pointer-events:none}
+aside{border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+.steps{display:flex;gap:4px;padding:10px;border-bottom:1px solid var(--line);overflow-x:auto}
+.tab{flex:1 0 auto;min-height:44px;padding:0 9px;font-size:15px;border:0;border-radius:10px;background:transparent;cursor:pointer;font-weight:500;color:var(--mute)}
+.tab[aria-selected=true]{background:var(--acc-soft);color:var(--acc-ink);font-weight:700}
+.panel{overflow:auto;padding:16px max(16px,env(safe-area-inset-right)) max(28px,env(safe-area-inset-bottom)) 16px;flex:1}
+.panel h2{font-size:24px;line-height:1.1;margin:4px 0 6px;text-wrap:balance}
+.panel h3{font-size:15px;margin:20px 0 8px}
+.panel p{margin:0 0 10px;color:var(--mute);font-size:15px}
+.pane[hidden]{display:none}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.card{border:1px solid var(--line);border-radius:12px;background:var(--bg);padding:0;overflow:hidden;cursor:pointer;text-align:left;display:flex;flex-direction:column}
+.card img,.card .ph{width:100%;aspect-ratio:16/10;object-fit:cover;display:block;background:var(--soft)}
+.card .ph{display:grid;place-items:center;font-size:34px;color:var(--acc-ink);font-weight:300}
+.card b{display:block;padding:8px 10px 0;font-size:15px}
+.card small{display:block;padding:0 10px 10px;color:var(--mute);font-size:13px}
+.card[aria-pressed=true]{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc)}
+.seg{display:flex;background:var(--soft);border-radius:12px;padding:4px;gap:4px;margin:4px 0 6px}
+.seg button{flex:1;min-height:40px;border:0;border-radius:9px;background:transparent;cursor:pointer;font-weight:500}
+.seg button[aria-pressed=true]{background:var(--bg);box-shadow:0 1px 4px rgba(0,0,0,.12);font-weight:700}
+.mats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.mat{border:1px solid var(--line);border-radius:10px;padding:0;background:var(--bg);cursor:pointer;text-align:left;overflow:hidden}
+.mat i{display:block;aspect-ratio:1;background-size:cover;background-position:center}
+.mat span{display:block;padding:6px 8px 8px;font-size:13px;line-height:1.25;font-weight:500}
+.mat[aria-pressed=true]{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc)}
+.cell{position:relative}.cell .mat{width:100%}
+.del{position:absolute;top:4px;right:4px;width:40px;height:40px;border-radius:50%;border:0;background:rgba(0,0,0,.6);color:#fff;font-size:20px;cursor:pointer}
+.help ol{padding-left:1.2em;margin:0 0 12px}.help li{margin:0 0 8px}.help p{margin:0 0 10px;color:var(--mute);font-size:15px}
+.ver{font-size:12px;color:var(--mute);margin-top:6px}
+.mat.add i{display:grid;place-items:center;font-size:30px;color:var(--acc-ink);background:var(--soft);font-style:normal}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{min-height:40px;padding:0 12px;border-radius:999px;border:1px solid var(--line);background:var(--bg);cursor:pointer;font-size:14px;white-space:nowrap}
+.chip[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:700}
+.chip:disabled{opacity:.35;cursor:not-allowed}
+.sws{display:flex;flex-wrap:wrap;gap:8px}
+.sw{width:44px;height:44px;border-radius:50%;border:1px solid var(--line);cursor:pointer;position:relative}
+.sw[aria-pressed=true]{box-shadow:0 0 0 3px var(--bg),0 0 0 5px var(--acc)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.field{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mute)}
+.field input,.field select{min-height:44px;border:1px solid var(--line);border-radius:10px;padding:0 10px;background:var(--bg);font-size:16px;width:100%}
+.mini{width:96px}
+.list{display:flex;flex-direction:column;gap:8px}
+.item{border:1px solid var(--line);border-radius:12px;padding:10px 12px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;cursor:pointer}
+.item[aria-current=true]{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc)}
+.item b{font-size:15px}
+.item .dims{grid-column:1/-1;display:flex;gap:8px;align-items:end;flex-wrap:wrap}
+.x{min-width:44px;min-height:44px;border:0;background:transparent;cursor:pointer;color:var(--mute);font-size:20px;border-radius:10px}
+.x:hover{background:var(--soft);color:var(--warn)}
+input[type=range]{width:100%;accent-color:var(--acc);min-height:44px}
+.sum{border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.sum div{padding:12px 14px;border-top:1px solid var(--line)}
+.sum div:first-child{border-top:0}
+.sum b{display:block;font-size:13px;color:var(--mute);font-weight:500}
+.sum strong{font-size:16px}
+.big{font-size:30px;font-weight:800;line-height:1.1;letter-spacing:-.01em}
+.note{font-size:13px;color:var(--mute);margin-top:10px}
+.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:999px;font-size:14px;z-index:9;box-shadow:0 6px 24px rgba(0,0,0,.25)}
+dialog{border:0;border-radius:16px;padding:20px;max-width:420px;width:calc(100% - 32px);background:var(--bg);color:var(--ink);box-shadow:0 20px 60px rgba(0,0,0,.35)}
+dialog::backdrop{background:rgba(0,0,0,.45)}
+dialog h2{margin:0 0 10px;font-size:22px}
+.prev{width:100%;aspect-ratio:1;object-fit:contain;background:var(--soft);border-radius:10px;margin-bottom:10px}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.full .app{grid-template-columns:1fr}.full aside,.full header .tool .hide-full{display:none}
+@media (max-width:900px){
+ .app{grid-template-columns:1fr;grid-template-rows:auto auto auto;height:auto}
+ .stagewrap{height:56vw;padding:8px}
+ aside{border-left:0;border-top:1px solid var(--line)}
+ .steps{position:sticky;top:0;background:var(--bg);z-index:2}
+ .panel{overflow:visible}
+}
+@media (max-width:900px){.mats{grid-template-columns:repeat(auto-fill,minmax(108px,1fr))}}
+@media (max-width:600px){header .btn span.l{display:none}}
+@media (max-width:420px){.cards{grid-template-columns:1fr}}
+@media (prefers-reduced-motion:no-preference){#view{transition:opacity .25s}}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+ <header>
+  <h1>Bad<span>planer</span></h1>
+  <div class="tool">
+   <button class="btn ghost" id="cmp" title="Gedrückt halten: Foto ohne neue Fliesen"><span aria-hidden="true">◐</span><span class="l">Vorher</span></button>
+   <button class="btn ghost" id="fs"><span aria-hidden="true">⛶</span><span class="l">Vollbild</span></button>
+   <button class="btn ghost hide-full" id="newPlan"><span aria-hidden="true">＋</span><span class="l">Neue Planung</span></button>
+   <button class="btn ghost hide-full" id="helpBtn" aria-label="Kurzanleitung">?</button>
+   <button class="btn primary hide-full" id="installBtn" hidden>App installieren</button>
+  </div>
+ </header>
+ <div class="stagewrap" id="wrap">
+  <div id="stage"><canvas id="view"></canvas><svg id="ovl" aria-hidden="true"></svg></div>
+  <canvas id="loupe" width="150" height="150" hidden></canvas>
+  <div class="busy" id="busy">Lade Beispielbad …</div>
+  <div class="hint" id="hint" hidden></div>
+ </div>
+ <aside>
+  <nav class="steps" role="tablist" aria-label="Schritte">
+   <button class="tab" role="tab" data-step="foto">Foto</button>
+   <button class="tab" role="tab" data-step="flaechen">Flächen</button>
+   <button class="tab" role="tab" data-step="fliesen">Fliesen</button>
+   <button class="tab" role="tab" data-step="moebel">Möbel</button>
+   <button class="tab" role="tab" data-step="ergebnis">Ergebnis</button>
+  </nav>
+  <div class="panel">
+   <section class="pane" data-pane="foto">
+    <h2>Welches Bad planen wir?</h2>
+    <p>Foto vom Kunden (Handy, WhatsApp) oder eines eurer Showroom-Bäder. Das Foto bleibt auf diesem Gerät.</p>
+    <div class="cards">
+     <button class="card" id="pickSample"><img src="beispiel/bad-leer.webp" alt=""><b>Beispielbad</b><small>Schon eingemessen, sofort loslegen</small></button>
+     <label class="card" id="pickPhoto" tabindex="0"><span class="ph">+</span><b>Foto laden</b><small>Kamera oder Galerie</small><input type="file" accept="image/*" id="photoIn" class="vh"></label>
+    </div>
+    <h3>Tipps für das Kundenfoto</h3>
+    <p>Aus der Tür fotografieren, Handy gerade halten, Boden und Wände möglichst sichtbar. Querformat ist besser.</p>
+   </section>
+
+   <section class="pane" data-pane="flaechen" hidden>
+    <h2>Flächen markieren</h2>
+    <p id="surfHelp">Für jede Fläche die 4 Punkte auf die Ecken ziehen und die echten Maße eintragen. Die Maße bestimmen die Fliesengröße im Bild.</p>
+    <div class="list" id="surfList"></div>
+    <div class="row" style="margin-top:10px">
+     <button class="btn" id="addFloor">+ Boden</button>
+     <button class="btn" id="addWall">+ Wand</button>
+     <button class="btn" id="addHole">+ Aussparung</button>
+    </div>
+    <p class="note">Aussparung = Stelle ohne Fliesen, z. B. Fenster, Tür, Heizkörper oder ein Möbel auf dem Foto. Punkte ziehen, mit „Punkt +“ genauer machen.</p>
+   </section>
+
+   <section class="pane" data-pane="fliesen" hidden>
+    <h2>Fliesen aussuchen</h2>
+    <div class="seg" id="kindSeg"><button data-kind="boden">Boden</button><button data-kind="wand">Wand</button></div>
+    <p class="note" style="margin:0 0 8px">Tipp: im Bild auf Boden oder Wand tippen.</p>
+    <div class="mats" id="mats"></div>
+    <h3>Format <span id="fmtNow" style="font-weight:400;color:var(--mute)"></span></h3>
+    <div class="chips" id="fmts"></div>
+    <div class="row" style="margin-top:8px">
+     <label class="field">Breite cm<input class="mini" type="number" id="fw" min="2" max="320" step="0.5" inputmode="decimal"></label>
+     <label class="field">Länge cm<input class="mini" type="number" id="fh" min="2" max="320" step="0.5" inputmode="decimal"></label>
+     <button class="btn ghost" id="rot" title="Fliese drehen">↻ drehen</button>
+    </div>
+    <h3>Verlegung</h3>
+    <div class="chips" id="pats"></div>
+    <h3>Fuge</h3>
+    <div class="chips" id="jws"></div>
+    <div class="sws" id="jcs" style="margin-top:10px"></div>
+    <div id="wallOnly">
+     <h3>Wandfliesen bis</h3>
+     <div class="chips" id="hts"></div>
+    </div>
+    <h3>Licht aus dem Foto</h3>
+    <input type="range" id="light" min="0" max="100" value="85" aria-label="Licht aus dem Foto übernehmen">
+    <p class="note">Demo-Materialien. Eure echten Fliesen über „Eigene Fliese“: Produktfoto der Fliese hochladen, Format eintragen.</p>
+   </section>
+
+   <section class="pane" data-pane="moebel" hidden>
+    <h2>Badmöbel</h2>
+    <p id="furnHelp"></p>
+    <div id="furn"></div>
+    <div id="furnItems" class="list" style="margin-top:12px"></div>
+    <label class="btn" style="margin-top:12px;width:100%" tabindex="0">+ Eigenes Produktbild<input type="file" accept="image/*" id="furnIn" class="vh"></label>
+    <p class="note">Am besten freigestellte Herstellerbilder (PNG). Weißer Hintergrund wird automatisch entfernt.</p>
+   </section>
+
+   <section class="pane" data-pane="ergebnis" hidden>
+    <h2>Das neue Bad</h2>
+    <div class="sum" id="sum"></div>
+    <div class="row" style="margin-top:12px">
+     <button class="btn primary" id="share">An Kunden senden</button>
+     <button class="btn" id="save2">Bild speichern</button>
+     <button class="btn" id="copy">Text kopieren</button>
+    </div>
+    <h3>Varianten vergleichen</h3>
+    <div class="mats" id="vars"></div>
+    <button class="btn" id="addVar" style="margin-top:8px">Diese Variante merken</button>
+    <p class="note">„An Kunden senden“ öffnet das Teilen-Menü des Tablets (z. B. WhatsApp) mit Bild und Text. Mengen ohne Abzug von Fenstern und Türen, Verschnitt pauschal 10 %, bei Fischgrät 15 %. Ersetzt kein Aufmaß. Farben am Bildschirm können vom Original abweichen.</p>
+   </section>
+  </div>
+ </aside>
+</div>
+<dialog id="tileDlg">
+ <form method="dialog" id="tileForm">
+  <h2>Eigene Fliese</h2>
+  <img class="prev" id="tilePrev" alt="">
+  <label class="field">Name<input id="tileName" required maxlength="60" placeholder="z. B. Habitat Perla"></label>
+  <div class="row" style="margin-top:8px">
+   <label class="field">Breite cm<input class="mini" type="number" id="tileW" value="60" min="2" max="320" step="0.5" required></label>
+   <label class="field">Länge cm<input class="mini" type="number" id="tileH" value="120" min="2" max="320" step="0.5" required></label>
+  </div>
+  <p class="note">Das Bild sollte genau eine Fliese von vorne zeigen.</p>
+  <div class="row" style="justify-content:flex-end;margin-top:12px">
+   <button class="btn" value="cancel" formnovalidate>Abbrechen</button>
+   <button class="btn primary" value="ok">Übernehmen</button>
+  </div>
+ </form>
+</dialog>
+<dialog id="askDlg">
+ <form method="dialog">
+  <h2 id="askTitle">Sicher?</h2>
+  <p id="askText" style="color:var(--mute)"></p>
+  <div class="row" style="justify-content:flex-end;margin-top:12px">
+   <button class="btn" value="no">Abbrechen</button>
+   <button class="btn primary" value="yes" id="askYes">OK</button>
+  </div>
+ </form>
+</dialog>
+<dialog id="helpDlg" class="help">
+ <form method="dialog">
+  <h2>Kurzanleitung</h2>
+  <ol>
+   <li><b>Neue Planung</b> oben antippen, dann Beispielbad wählen oder Kundenfoto laden.</li>
+   <li><b>Flächen</b> (nur bei Fotos): grüne Punkte auf die Ecken von Boden und Wand ziehen, echte Maße eintragen (beim Ziehen hilft die Lupe). Fenster, Tür und Möbel im Foto als Aussparung markieren.</li>
+   <li><b>Fliesen</b>: Boden oder Wand wählen (auch durch Tippen ins Bild), dann Fliese, Format, Verlegung und Fuge.</li>
+   <li><b>Möbel</b>: Modell wählen. Bei Fotos ins Bild ziehen, grüner Punkt = Größe.</li>
+   <li><b>Ergebnis</b>: Vollbild zeigen, „Vorher“ gedrückt halten, dann „An Kunden senden“. Bis zu 3 Varianten merken und vergleichen.</li>
+  </ol>
+  <p>Im Gespräch höchstens 2–3 Varianten zeigen und immer das echte Muster daneben legen.</p>
+  <p>Die Planung wird automatisch auf diesem Tablet gespeichert. Kundenfotos verlassen das Gerät nur, wenn ihr sie selbst sendet.</p>
+  <p class="ver" id="ver"></p>
+  <div class="row" style="justify-content:flex-end"><button class="btn primary" value="ok">Verstanden</button></div>
+ </form>
+</dialog>
+<script src="app.js"></script>
+</body>
+</html>
