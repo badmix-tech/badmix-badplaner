@@ -1,5 +1,5 @@
 // Badplaner – Offline-Cache. Bei jeder neuen Version VERSION erhöhen.
-const VERSION = 'badplaner-2026-11-28-5';
+const VERSION = 'badplaner-2026-11-28-6';
 const KI = 'badplaner-ki-1'; // KI-Modell und Rechenkern: bleiben über App-Updates hinweg erhalten
 const ASSETS = [
  "./",
@@ -41,7 +41,7 @@ const ASSETS = [
  "./tex/uni-weiss.webp"
 ];
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(VERSION).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSION).then(c => c.addAll(ASSETS.map(u => new Request(u, { cache: 'reload' }))))  /* 'reload': nie veraltete Dateien aus dem Browser-Zwischenspeicher übernehmen */.then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== VERSION && k !== KI).map(k => caches.delete(k)))).then(() => self.clients.claim()));
