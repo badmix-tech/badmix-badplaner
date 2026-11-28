@@ -210,7 +210,8 @@ function drawSurface(out, W, H, surf, scale) {
   const dw = S.sample ? 1 : .35; // Kundenfoto: lokale Flecken (alte Möbel, alte Fliesen) nur schwach übernehmen
   const pat = makePattern(st, surf);
   const lv = tex.levels, single = !!mat.single, L = Math.max(st.fw, st.fh), Wd = Math.min(st.fw, st.fh);
-  const ppc = single ? lv[0].w / L : lv[0].w / mat.cm;               // Texel pro cm (Stufe 0)
+  const natL = single && mat.nat ? mat.nat[0] : L, ppc = single ? lv[0].w / natL : lv[0].w / mat.cm; // Texel pro cm (Stufe 0)
+  const imgH = single ? lv[0].h / ppc : 0, exL = Math.max(0, natL - L), exW = Math.max(0, imgH - Wd);
   const jc = (JC.find(x => x[0] === st.jc) || JC[0])[1], jr = parseInt(jc.slice(1, 3), 16), jg = parseInt(jc.slice(3, 5), 16), jb = parseInt(jc.slice(5, 7), 16);
   const gloss = mat.gloss || 0, vary = mat.v ?? .04, od = out.data;
   for (let y = 0; y < bh; y++) {
@@ -233,7 +234,11 @@ function drawSurface(out, W, H, surf, scale) {
         let lvl = Math.log2(fp * ppc) | 0; if (lvl < 0) lvl = 0; else if (lvl >= lv.length) lvl = lv.length - 1;
         const T = lv[lvl], k = 1 << lvl;
         let tx, ty;
-        if (single) { tx = R.lu / L * lv[0].w; ty = R.lv / Wd * lv[0].h; if (id & 1) { tx = lv[0].w - tx; ty = lv[0].h - ty; } }
+        if (single) {
+          let uu = R.lu + ((id >>> 3) & 255) / 255 * exL, vv = R.lv + ((id >>> 11) & 255) / 255 * exW; if (id & 1) { uu = natL - uu; vv = imgH - vv; }
+          uu = ((uu % (2 * natL)) + 2 * natL) % (2 * natL); if (uu > natL) uu = 2 * natL - uu; vv = ((vv % (2 * imgH)) + 2 * imgH) % (2 * imgH); if (vv > imgH) vv = 2 * imgH - vv;
+          tx = uu * ppc; ty = vv * ppc;
+        }
         else { tx = (R.lu + (id & 1023) / 1024 * mat.cm) * ppc; ty = (R.lv + ((id >>> 10) & 1023) / 1024 * mat.cm) * ppc; if (id & (1 << 21)) { tx = -tx; ty = -ty; } }
         let X = Math.floor(tx / k) % T.w, Y = Math.floor(ty / k) % T.h; if (X < 0) X += T.w; if (Y < 0) Y += T.h;
         const ti = (Y * T.w + X) * 4; let bev = 1; if (R.d < .12) bev = .9 + .1 * Math.max(0, R.d) / .12;
@@ -599,9 +604,12 @@ function buildTilePane() {
   add.querySelector('input').addEventListener('change', onTileFile); M.appendChild(add);
   $('#fmtNow').textContent = `· ${mat.name}, ${cmTxt(Math.min(st.fw, st.fh))} × ${cmTxt(Math.max(st.fw, st.fh))} cm`;
   const F = $('#fmts'); F.replaceChildren();
-  for (const [a, c] of FORMATS) {
-    const on = Math.min(st.fw, st.fh) === a && Math.max(st.fw, st.fh) === c;
-    F.appendChild(chip(`${cmTxt(a)} × ${cmTxt(c)}`, on, () => { const land = st.fw >= st.fh; st.fw = land ? c : a; st.fh = land ? a : c; if (st.pat === 'fisch' && c / a < 2) st.pat = 'drittel'; changed(); }));
+  const real = mat.fmts || [], isReal = (a, c) => real.some(f => f[0] === a && f[1] === c), fl = FORMATS.concat(real.filter(f => !FORMATS.some(g => g[0] === f[0] && g[1] === f[1]))).sort((p, q) => p[0] * p[1] - q[0] * q[1]);
+  const curA = Math.min(st.fw, st.fh), curC = Math.max(st.fw, st.fh), big = (a, c) => mat.nat && (c > mat.nat[0] + .01 || a > mat.nat[1] + .01);
+  if (mat.single) $('#fmtNow').textContent += (real.length && !isReal(curA, curC) ? ' · Format im Shop nicht hinterlegt, Lieferbarkeit prüfen' : '') + (big(curA, curC) ? ' · größer als das Produktbild, nur Vorschau' : '');
+  for (const [a, c] of fl) {
+    const on = curA === a && curC === c;
+    F.appendChild(chip(`${cmTxt(a)} × ${cmTxt(c)}` + (isReal(a, c) ? ' ✓' : '') + (big(a, c) ? ' · Vorschau' : ''), on, () => { const land = st.fw >= st.fh; st.fw = land ? c : a; st.fh = land ? a : c; if (st.pat === 'fisch' && c / a < 2) st.pat = 'drittel'; changed(); }));
   }
   $('#fw').value = st.fw; $('#fh').value = st.fh;
   const P = $('#pats'); P.replaceChildren(); const ratio = Math.max(st.fw, st.fh) / Math.min(st.fw, st.fh);
@@ -621,6 +629,68 @@ $('#fw').addEventListener('change', e => setDim('fw', e.target)); $('#fh').addEv
 $('#rot').addEventListener('click', () => { const st = S.t[S.kind];[st.fw, st.fh] = [st.fh, st.fw]; changed(); });
 $('#light').addEventListener('input', e => { S.light = e.target.value / 100; preview(); });
 $('#light').addEventListener('change', () => full());
+
+/* --- Fliesen aus dem BadMix-Shop suchen und übernehmen */
+const SHOP = { base: 'https://shop.badmix.de', path: '/collections/fliesen/products.json', list: null, loading: null }; window.SHOP_dbg = SHOP;
+function parseFormats(txt) {
+  const out = [], re = /(\d+(?:[.,]\d+)?)\s*[x×]\s*(\d+(?:[.,]\d+)?)/gi; let m;
+  while ((m = re.exec(txt))) { let a = parseFloat(m[1].replace(',', '.')), b = parseFloat(m[2].replace(',', '.')); if (a > 400 || b > 400) { a /= 10; b /= 10; }
+    if (a >= 2 && b >= 2 && a <= 400 && b <= 400) { const f = [Math.min(a, b), Math.max(a, b)]; if (!out.some(o => o[0] === f[0] && o[1] === f[1])) out.push(f); } }
+  return out;
+}
+function loadShop() {
+  if (SHOP.list) return Promise.resolve(SHOP.list); if (SHOP.loading) return SHOP.loading;
+  return SHOP.loading = (async () => {
+    const all = [];
+    try {
+      for (let page = 1; page <= 12; page++) {
+        const r = await fetch(`${SHOP.base}${SHOP.path}?limit=250&page=${page}`); if (!r.ok) break; const j = await r.json(); if (!j.products || !j.products.length) break;
+        for (const p of j.products) { if (!p.images || !p.images.length) continue; all.push({ id: p.id, title: String(p.title), fmts: parseFormats(p.title + ' ' + (p.variants || []).map(v => v.title).join(' ')), imgs: p.images.slice(0, 6).map(i => ({ src: String(i.src), w: i.width, h: i.height })) }); }
+        if (j.products.length < 250) break;
+      }
+      if (all.length) { try { localStorage.setItem('badplaner-shop', JSON.stringify({ at: Date.now(), all })); } catch (e) { /* zu groß */ } }
+    } catch (e) { /* offline */ }
+    if (!all.length) { try { const c = JSON.parse(localStorage.getItem('badplaner-shop')); if (c && c.all) all.push(...c.all); } catch (e) { /* nichts gespeichert */ } }
+    SHOP.loading = null; return SHOP.list = all.length ? all : null;
+  })();
+}
+const imgUrl = (src, w) => /^https:\/\//.test(src) || SHOP.base.startsWith('http://127.') ? src + (src.includes('?') ? '&' : '?') + 'width=' + w : '';
+let shopTimer = 0;
+$('#shopQ').addEventListener('input', () => { clearTimeout(shopTimer); shopTimer = setTimeout(shopSearch, 220); });
+async function shopSearch() {
+  const box = $('#shopRes'), q = $('#shopQ').value.trim().toLowerCase(); box.replaceChildren();
+  if (q.length < 2) { box.hidden = true; return; }
+  box.hidden = false; const note = t => { const p = document.createElement('p'); p.className = 'note'; p.textContent = t; box.appendChild(p); };
+  note('Suche im Shop …'); const list = await loadShop(); box.replaceChildren();
+  if (q !== $('#shopQ').value.trim().toLowerCase()) return;
+  if (!list) { note('Der Shop ist gerade nicht erreichbar (Internet nötig).'); return; }
+  const tok = q.split(/\s+/), hits = list.filter(p => { const t = p.title.toLowerCase(); return tok.every(k => t.includes(k)); }).slice(0, 8);
+  if (!hits.length) { note('Keine Fliese mit diesem Namen im Shop gefunden.'); return; }
+  for (const p of hits) {
+    const b = document.createElement('button'); b.className = 'item shopHit'; const im = document.createElement('img'); im.alt = ''; im.loading = 'lazy'; im.src = imgUrl(p.imgs[0].src, 120);
+    const tx = document.createElement('span'); const t1 = document.createElement('b'); t1.textContent = p.title; const t2 = document.createElement('small'); t2.textContent = p.fmts.length ? p.fmts.map(f => cmTxt(f[0]) + ' × ' + cmTxt(f[1])).join(', ') + ' cm' : 'Format nicht im Namen – bitte eintragen';
+    tx.append(t1, t2); b.append(im, tx); b.addEventListener('click', () => addShopTile(p, b)); box.appendChild(b);
+  }
+}
+async function addShopTile(p, btn) {
+  // Bild wählen, dessen Seitenverhältnis am besten zu einem Format passt (einzelne Fliese statt Raumbild)
+  let best = { sc: 9, img: p.imgs[0], f: p.fmts[0] || null };
+  for (const i of p.imgs) for (const f of p.fmts) { if (!i.w || !i.h) continue; const sc = Math.abs(Math.log((Math.max(i.w, i.h) / Math.min(i.w, i.h)) / (f[1] / f[0]))); if (sc < best.sc) best = { sc, img: i, f }; }
+  if (btn) btn.disabled = true; busy('Lade Fliesenbild …');
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.crossOrigin = 'anonymous'; i.onload = () => res(i); i.onerror = () => rej(new Error('Bild nicht ladbar')); i.src = imgUrl(best.img.src, 1600); });
+    let c = canvasOf(img.width, img.height); c.getContext('2d').drawImage(img, 0, 0);
+    if (c.height > c.width) { const r = canvasOf(c.height, c.width), g = r.getContext('2d'); g.translate(r.width, 0); g.rotate(Math.PI / 2); g.drawImage(c, 0, 0); c = r; }
+    c.getContext('2d').getImageData(0, 0, 1, 1); busy();
+    const meta = { shop: true, fmts: p.fmts }, name = p.title.replace(/\s+/g, ' ').trim().slice(0, 60);
+    $('#shopRes').hidden = true; $('#shopQ').value = '';
+    if (best.f && best.sc < .12) { await commitTile(c, name, best.f[0], best.f[1], meta); return; }
+    // Bild passt nicht eindeutig zu einem Format: Mitarbeiter bestätigt Name und Format
+    pendingTile = c; pendingMeta = meta; $('#tilePrev').src = c.toDataURL('image/jpeg', .85); $('#tileName').value = name;
+    const st = S.t[S.kind], f = best.f || [Math.min(st.fw, st.fh), Math.max(st.fw, st.fh)]; $('#tileW').value = f[0]; $('#tileH').value = f[1];
+    $('#tileDlg').showModal(); toast('Bild passt nicht genau zum Format – bitte prüfen');
+  } catch (e) { busy(); toast('Fliesenbild konnte nicht geladen werden'); } finally { if (btn) btn.disabled = false; }
+}
 
 /* Eigene Fliesen (bleiben per IndexedDB auf dem Gerät) */
 const IDB = {
@@ -644,10 +714,10 @@ const IDB = {
   delS(k) { return this.req('session', 'readwrite', st => st.delete(k)); },
 };
 function addCustomMat(rec, canvas) {
-  const m = { id: rec.id, name: rec.name, fin: 'eigene', single: true, fmt: [rec.fw, rec.fh], canvas, thumb: rec.thumb, v: .02 };
+  const m = { id: rec.id, name: rec.name, fin: 'eigene', single: true, fmt: [rec.fw, rec.fh], nat: [Math.max(rec.fw, rec.fh), Math.min(rec.fw, rec.fh)], fmts: rec.fmts || null, shop: !!rec.shop, canvas, thumb: rec.thumb, v: .02 };
   const at = MATS.findIndex(x => x.id === m.id); if (at >= 0) MATS[at] = m; else MATS.unshift(m); return m;
 }
-let pendingTile = null;
+let pendingTile = null, pendingMeta = null;
 async function onTileFile(ev) {
   const file = ev.target.files[0]; ev.target.value = ''; if (!file) return;
   try {
@@ -663,15 +733,19 @@ $('#tileDlg').addEventListener('close', async () => {
   const a = parseFloat($('#tileW').value), b = parseFloat($('#tileH').value);
   if (!(a >= 2 && b >= 2)) { toast('Bitte gültiges Format eintragen'); return; }
   const fw = Math.min(a, b), fh = Math.max(a, b), name = $('#tileName').value.trim() || 'Eigene Fliese';
-  const th = canvasOf(160, 160); th.getContext('2d').drawImage(pendingTile, 0, 0, 160, 160);
-  const rec = { id: 'eigen-' + Date.now(), name, fw, fh, thumb: th.toDataURL('image/jpeg', .8) };
-  const m = addCustomMat(rec, pendingTile);
-  const st = S.t[S.kind], land = st.fw >= st.fh; st.mat = m.id; st.fw = land ? fh : fw; st.fh = land ? fw : fh; if (fw === fh) st.fw = st.fh = fw;
-  changed();
-  try { const blob = await new Promise(r => pendingTile.toBlob(r, 'image/jpeg', .9)); await IDB.put({ ...rec, blob }); toast('Fliese gespeichert (auf diesem Gerät)'); }
-  catch (e) { toast('Fliese nur für diese Sitzung verfügbar'); }
-  pendingTile = null;
+  const c = pendingTile, meta = pendingMeta; pendingTile = null; pendingMeta = null;
+  await commitTile(c, name, fw, fh, meta);
 });
+async function commitTile(canvas, name, fw, fh, meta) {
+  const th = canvasOf(160, 160); th.getContext('2d').drawImage(canvas, 0, 0, 160, 160);
+  const rec = { id: (meta && meta.shop ? 'shop-' : 'eigen-') + Date.now(), name, fw, fh, thumb: th.toDataURL('image/jpeg', .8), fmts: meta ? meta.fmts : null, shop: !!(meta && meta.shop) };
+  const m = addCustomMat(rec, canvas);
+  const st = S.t[S.kind], land = st.fw >= st.fh; st.mat = m.id; st.fw = land ? fh : fw; st.fh = land ? fw : fh; if (fw === fh) st.fw = st.fh = fw;
+  if (st.pat === 'fisch' && fh / fw < 2) st.pat = 'drittel';
+  changed();
+  try { const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', .9)); await IDB.put({ ...rec, blob }); toast(meta && meta.shop ? 'Fliese aus dem Shop übernommen' : 'Fliese gespeichert (auf diesem Gerät)'); }
+  catch (e) { toast('Fliese nur für diese Sitzung verfügbar'); }
+}
 async function restoreTiles() {
   try {
     const recs = await IDB.all();
@@ -873,7 +947,7 @@ $('#newPlan').addEventListener('click', async () => {
   try { await IDB.delS('current'); } catch (e) { /* egal */ }
   await useSample(); setStep('foto');
 });
-const VERSION_TXT = 'Prototyp 3 · Stand 28.11.2026';
+const VERSION_TXT = 'Prototyp 4 · Stand 28.11.2026';
 let installEvt = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; $('#installBtn').hidden = false; });
 $('#installBtn').addEventListener('click', async () => { if (!installEvt) return; installEvt.prompt(); try { await installEvt.userChoice; } catch (e) { /* egal */ } installEvt = null; $('#installBtn').hidden = true; });
