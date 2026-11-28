@@ -296,6 +296,7 @@ function render(scale = 1, retry = 0) {
   if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
   vctx.putImageData(out, 0, 0);
   drawFurniture(vctx, scale);
+  drawWatermark(vctx, W, H);
   resultFresh = false;
   if (scale === 1) { resultCanvas = resultCanvas || canvasOf(W, H); resultCanvas.width = W; resultCanvas.height = H; resultCanvas.getContext('2d').drawImage(view, 0, 0); resultFresh = !missing; }
   if (missing && retry < 2) loadNeeded().then(() => render(scale, retry + 1));
@@ -975,6 +976,26 @@ document.addEventListener('fullscreenchange', () => { if (!document.fullscreenEl
 
 $$('label[tabindex]').forEach(l => l.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); l.querySelector('input')?.click(); } }));
 document.addEventListener('keydown', e => { if (e.target.closest && e.target.closest('.mat.add') && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.target.querySelector('input')?.click(); } });
+
+/* --- BadMix-Logo als dezentes Wasserzeichen unten links im Bild (auch im gesendeten Bild) */
+const LOGO = { url: 'https://shop.badmix.de/cdn/shop/files/Logo_400x.png', img: null };
+(async () => {
+  try {
+    let data = null; try { data = localStorage.getItem('badplaner-logo'); } catch (e) { /* kein Speicher */ }
+    if (!data) {
+      const i = await new Promise((res, rej) => { const im = new Image(); im.crossOrigin = 'anonymous'; im.onload = () => res(im); im.onerror = rej; im.src = LOGO.url; });
+      const c = canvasOf(i.width, i.height); c.getContext('2d').drawImage(i, 0, 0); data = c.toDataURL('image/png'); try { localStorage.setItem('badplaner-logo', data); } catch (e) { /* egal */ }
+    }
+    LOGO.img = await loadImg(data); if (S.photo) full();
+  } catch (e) { /* Logo nicht erreichbar: Schriftzug */ }
+})();
+function drawWatermark(ctx, W, H) {
+  const w = Math.max(56, Math.min(W, H * 1.6) * .11), ar = LOGO.img ? LOGO.img.height / LOGO.img.width : .32, h = w * ar, pad = w * .1, m = Math.min(W, H) * .025, x = m, y = H - h - pad * 2 - m;
+  ctx.save(); ctx.globalAlpha = .5; ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.roundRect(x, y, w + pad * 2, h + pad * 2, pad); ctx.fill(); ctx.globalAlpha = .82;
+  if (LOGO.img) ctx.drawImage(LOGO.img, x + pad, y + pad, w, h);
+  else { ctx.fillStyle = '#111'; ctx.font = `800 ${h * .78}px "Schibsted Grotesk",system-ui,sans-serif`; ctx.textBaseline = 'middle'; ctx.textAlign = 'center'; ctx.fillText('BadMix', x + pad + w / 2, y + pad + h / 2 + h * .04); }
+  ctx.restore();
+}
 
 /* ---------- Start ---------- */
 (async () => {
