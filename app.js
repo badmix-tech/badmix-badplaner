@@ -920,7 +920,7 @@ function furnGeo(c, flat) { // Produktfoto schräg von der Seite aufgenommen? ->
     const mg = Math.round((x1 - x0) * .15), B = fit(x0 + mg, x1 - mg, bot), T = fit(x0 + mg, x1 - mg, top), tol = Math.max(3, h * .012);
     if (!B || !T || B.err > Math.max(1.5, h * .01) || T.err > Math.max(1.5, h * .01) || (Math.abs(B.k) < .02 && Math.abs(T.k) < .02)) return null;
     const ok = x => bot[x] >= 0 && Math.abs(bot[x] - B.k * x - B.q) <= tol && Math.abs(top[x] - T.k * x - T.q) <= tol, mid = (x0 + x1) >> 1;
-    let xl = mid, xr = mid, miss = 0; for (let x = mid; x <= e1 && miss < 4; x++) { if (ok(x)) { xr = x; miss = 0; } else miss++; } miss = 0; for (let x = mid; x >= e0 && miss < 4; x--) { if (ok(x)) { xl = x; miss = 0; } else miss++; }
+    let xl = mid, xr = mid, run = 0; for (let x = e1; x > mid; x--) { run = ok(x) ? run + 1 : 0; if (run >= 10) { xr = x + 9; break; } } run = 0; for (let x = e0; x < mid; x++) { run = ok(x) ? run + 1 : 0; if (run >= 10) { xl = x - 9; break; } } // von außen nach innen: Griffe und Schalter an der Kante stören nicht
     const hh = x => (B.k - T.k) * x + B.q - T.q, sideR = hh(xr) >= hh(xl), xc = sideR ? xr : xl, xe = sideR ? e1 : e0; if (xr - xl < 60 || hh(xc) < 20) return null;
     return { flat: 1, xc, f0: sideR ? xl : xr, xe, side: sideR ? 'R' : 'L', mb: B.k, bq: B.k * xc + B.q, mt: T.k, tq: T.k * xc + T.q, st: top[xe], sb: bot[xe], af: 1 };
   }
@@ -1186,7 +1186,7 @@ $('#newPlan').addEventListener('click', async () => {
   try { await IDB.delS('current'); } catch (e) { /* egal */ }
   await useSample(); setStep('foto');
 });
-const VERSION_TXT = 'Prototyp 8 · Stand 28.11.2026';
+const VERSION_TXT = 'Prototyp 9 · Stand 28.11.2026';
 let installEvt = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; $('#installBtn').hidden = false; });
 $('#installBtn').addEventListener('click', async () => { if (!installEvt) return; installEvt.prompt(); try { await installEvt.userChoice; } catch (e) { /* egal */ } installEvt = null; $('#installBtn').hidden = true; });
