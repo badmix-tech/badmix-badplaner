@@ -26,12 +26,14 @@ window.BadAI = (() => {
   }
 
   /* -> {w,h,floor,wall,ceil}: Wahrscheinlichkeiten 0..1 im Modellraster */
-  async function segment(photo, progress) {
+  const ROOM = { floor: [3, 28], wall: [0], ceil: [5] }; // ADE20K: 0 Wand, 3 Boden, 5 Decke, 28 Teppich
+  async function segment(photo, progress, groups = ROOM) {
+    const names = Object.keys(groups);
     if (debugSeg) {
       const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = debugSeg; });
       const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0);
-      const d = g.getImageData(0, 0, c.width, c.height).data, n = c.width * c.height, o = { w: c.width, h: c.height, floor: new Float32Array(n), wall: new Float32Array(n), ceil: new Float32Array(n) };
-      for (let i = 0; i < n; i++) { o.floor[i] = d[i * 4] / 255; o.wall[i] = d[i * 4 + 1] / 255; o.ceil[i] = d[i * 4 + 2] / 255; }
+      const d = g.getImageData(0, 0, c.width, c.height).data, n = c.width * c.height, o = { w: c.width, h: c.height };
+      names.forEach((nm, ch) => { const a = o[nm] = new Float32Array(n); for (let i = 0; i < n; i++) a[i] = d[i * 4 + Math.min(ch, 2)] / 255; });
       return o;
     }
     const sess = await getSession(progress); if (progress) progress('Boden und Wände werden erkannt …');
@@ -42,12 +44,12 @@ window.BadAI = (() => {
     for (let i = 0; i < S * S; i++) for (let ch = 0; ch < 3; ch++) x[ch * S * S + i] = (px[i * 4 + ch] / 255 - mean[ch]) / std[ch];
     const out = await sess.run({ [sess.inputNames[0]]: new ort.Tensor('float32', x, [1, 3, S, S]) });
     const lg = out[sess.outputNames[0]], C = lg.dims[1], h = lg.dims[2], w = lg.dims[3], d = lg.data, n = h * w;
-    const o = { w, h, floor: new Float32Array(n), wall: new Float32Array(n), ceil: new Float32Array(n) };
+    const o = { w, h }; for (const nm of names) o[nm] = new Float32Array(n);
     for (let i = 0; i < n; i++) {
       let mx = -1e9; for (let k = 0; k < C; k++) { const v = d[k * n + i]; if (v > mx) mx = v; }
       let sum = 0; for (let k = 0; k < C; k++) sum += Math.exp(d[k * n + i] - mx);
       const p = k => Math.exp(d[k * n + i] - mx) / sum;
-      o.floor[i] = p(3) + p(28); o.wall[i] = p(0); o.ceil[i] = p(5); // ADE20K: 0 Wand, 3 Boden, 5 Decke, 28 Teppich
+      for (const nm of names) { let v = 0; for (const k of groups[nm]) v += p(k); o[nm][i] = v; }
     }
     return o;
   }
@@ -122,20 +124,20 @@ window.BadAI = (() => {
     score -= .03 * Math.abs(phi) / (Math.PI / 4) + .06 * Math.abs(yh / H - .42) + .03 * Math.abs(Math.log(f / f0));
     return full ? { score, f, yh, phi, k, mL, mR, rho, inl, n, cInl, nq, walls } : { score };
   }
-  function fitRoom(P, Q, PW, PH, f0) {
+  function fitRoom(P, Q, PW, PH, f0, exact) {
     const cx = PW / 2, tau = Math.max(3, .007 * Math.max(PW, PH)); let best = null;
     const sub = (A, m) => { if (A.length <= m) return A; const o = [], st = A.length / m; for (let i = 0; i < m; i++) o.push(A[Math.floor(i * st)]); return o; };
     P = sub(P, 160); Q = sub(Q, 100);
     if (P.length < 12) return null;
     const tryH = (f, yh, phi) => { const r = evalHyp(P, Q, cx, f, yh, phi, tau, PH, f0, false); if (r && (!best || r.score > best.score)) best = { score: r.score, f, yh, phi }; };
-    for (const fm of [.6, .8, 1, 1.3]) for (let yh = .12 * PH; yh <= .72 * PH; yh += .025 * PH) for (let d = -45; d <= 45; d += 3) tryH(f0 * fm, yh, d * Math.PI / 180);
+    for (const fm of exact ? [1] : [.6, .8, 1, 1.3]) for (let yh = .12 * PH; yh <= .72 * PH; yh += .025 * PH) for (let d = -45; d <= 45; d += 3) tryH(f0 * fm, yh, d * Math.PI / 180);
     if (!best) return null;
     const b0 = { ...best };
-    for (const fm of [.85, .92, 1, 1.08, 1.16]) for (let dy = -.025; dy <= .0251; dy += .005) for (let d = -3; d <= 3; d += .5) tryH(b0.f * fm, b0.yh + dy * PH, b0.phi + d * Math.PI / 180);
+    for (const fm of exact ? [.97, 1, 1.03] : [.85, .92, 1, 1.08, 1.16]) for (let dy = -.025; dy <= .0251; dy += .005) for (let d = -3; d <= 3; d += .5) tryH(b0.f * fm, b0.yh + dy * PH, b0.phi + d * Math.PI / 180);
     return evalHyp(P, Q, cx, best.f, best.yh, best.phi, tau, PH, f0, true);
   }
 
-  async function detect(photo, progress) {
+  async function detect(photo, progress, opt = {}) {
     const seg = await segment(photo, progress);
     if (progress) progress('Raum wird berechnet …'); await new Promise(r => setTimeout(r, 30));
     const PW = photo.width, PH = photo.height, kk = Math.min(1, 640 / Math.max(PW, PH)), w = Math.round(PW * kk), h = Math.round(PH * kk);
@@ -154,9 +156,10 @@ window.BadAI = (() => {
       let yc = -1; for (let y = h - 11; y >= 4; y--) if (C[y * w + x] > .5 && C[(y - 2) * w + x] > .5 && C[(y - 4) * w + x] > .5) { yc = y; break; }
       if (yc >= 4 && yc < h - 12) { let s = 0; for (let d = 3; d <= 9; d += 2) s += Wl[(yc + d) * w + x]; if (s / 4 > .5) Q.push([(x + .5) / kk, (yc + .5) / kk]); }
     }
-    const f0 = .75 * Math.max(PW, PH); let m = fitRoom(P, Q, PW, PH, f0);
+    const exact = opt.f35 > 8 && opt.f35 < 120, f0 = exact ? opt.f35 / 43.27 * Math.hypot(PW, PH) : .75 * Math.max(PW, PH); // Brennweite aus den Fotodaten, sonst typische Handykamera
+    let m = fitRoom(P, Q, PW, PH, f0, exact);
     if ((!m || m.inl < Math.max(10, m.n * .45) || !m.walls) && Q.length >= 14) { // Bodenkante verdeckt: Raum aus der Deckenkante schätzen (Bild gedanklich auf den Kopf gestellt)
-      const m2 = fitRoom(Q.map(([x, y]) => [x, PH - y]), [], PW, PH, f0), r0 = (250 - 145) / 145;
+      const m2 = fitRoom(Q.map(([x, y]) => [x, PH - y]), [], PW, PH, f0, exact), r0 = (250 - 145) / 145;
       if (m2 && m2.walls && m2.inl >= Math.max(10, m2.n * .5)) m = { ...m2, yh: PH - m2.yh, k: m2.k / r0, mL: m2.mL / r0, mR: m2.mR / r0, rho: r0, fromCeiling: true };
     }
     if (!m || m.inl < Math.max(10, m.n * .45) || !m.walls) m = { f: f0, yh: .42 * PH, phi: 0, k: 0, mL: 0, mR: 0, rho: 0, walls: 0, fallback: true };
@@ -226,5 +229,19 @@ window.BadAI = (() => {
     out.push([[0, m.yh], [PW, m.yh]]);
     return out;
   }
-  return { detect, surfaces, guides, setDebugSeg: u => { debugSeg = u; }, config: CFG, reset: () => { session = null; } };
+  /* Möbelstück aus einem Raumfoto herauslösen (Klassen = ADE20K-Nummern, z. B. Schrank, Waschbecken) */
+  async function cutout(photo, classes, progress) {
+    const seg = await segment(photo, progress, { obj: classes });
+    const PW = photo.width, PH = photo.height, kk = Math.min(1, 640 / Math.max(PW, PH)), w = Math.round(PW * kk), h = Math.round(PH * kk);
+    const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d', { willReadFrequently: true }); g.imageSmoothingQuality = 'high'; g.drawImage(photo, 0, 0, w, h);
+    const px = g.getImageData(0, 0, w, h).data, I = new Float32Array(w * h); for (let i = 0; i < w * h; i++) I[i] = (.299 * px[i * 4] + .587 * px[i * 4 + 1] + .114 * px[i * 4 + 2]) / 255;
+    const q = guided(I, upsample(seg.obj, seg.w, seg.h, w, h), w, h, Math.max(3, Math.round(w / 110)), 1e-3);
+    let x0 = w, y0 = h, x1 = 0, y1 = 0, n = 0; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (q[y * w + x] > .5) { n++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    if (n < w * h * .015) return null;
+    const out = document.createElement('canvas'), bx = Math.max(0, Math.floor(x0 / kk) - 2), by = Math.max(0, Math.floor(y0 / kk) - 2), bw = Math.min(PW - bx, Math.ceil((x1 - x0 + 1) / kk) + 4), bh = Math.min(PH - by, Math.ceil((y1 - y0 + 1) / kk) + 4);
+    out.width = bw; out.height = bh; const og = out.getContext('2d'); og.drawImage(photo, bx, by, bw, bh, 0, 0, bw, bh);
+    og.globalCompositeOperation = 'destination-in'; og.imageSmoothingQuality = 'high'; og.drawImage(alphaCanvas(q, w, h), bx * kk, by * kk, bw * kk, bh * kk, 0, 0, bw, bh);
+    return out;
+  }
+  return { detect, cutout, surfaces, guides, setDebugSeg: u => { debugSeg = u; }, config: CFG, reset: () => { session = null; } };
 })();

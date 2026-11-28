@@ -479,7 +479,7 @@ $('#photoIn').addEventListener('change', async ev => {
   const file = ev.target.files[0]; ev.target.value = ''; if (!file) return;
   busy('Foto wird vorbereitet …');
   try {
-    const c = await fileToCanvas(file, 1600); setPhoto(c, false); c.toBlob(b => { if (S.photo === c) { S.photoBlob = b; scheduleSave(); } }, 'image/jpeg', .9);
+    const c = await fileToCanvas(file, 1600); S.f35 = await exifFocal35(file); setPhoto(c, false); c.toBlob(b => { if (S.photo === c) { S.photoBlob = b; scheduleSave(); } }, 'image/jpeg', .9);
     const W = c.width, H = c.height;
     S.surfaces = [
       { id: 's' + (uid++), kind: 'boden', name: 'Boden', w: 200, h: 250, on: true, quad: [[.3 * W, .64 * H], [.7 * W, .64 * H], [.96 * W, .97 * H], [.04 * W, .97 * H]] },
@@ -549,12 +549,27 @@ function rebuildAuto() {
     .map(s => ({ ...s, id: 'a-' + s.auto, on: true, alpha: s.kind === 'boden' ? a.floor : a.wall }));
   S.sel = null;
 }
+async function exifFocal35(file) { // Kleinbild-Brennweite aus den Fotodaten (macht die Raumtiefe verlässlicher); 0 = nicht vorhanden
+  try {
+    const b = new DataView(await file.slice(0, 196608).arrayBuffer()); if (b.getUint16(0) !== 0xFFD8) return 0; let o = 2;
+    while (o + 12 < b.byteLength) {
+      const mk = b.getUint16(o), len = b.getUint16(o + 2); if ((mk & 0xFF00) !== 0xFF00) break;
+      if (mk === 0xFFE1 && b.getUint32(o + 4) === 0x45786966) {
+        const t = o + 10, le = b.getUint16(t) === 0x4949, u16 = p => b.getUint16(p, le), u32 = p => b.getUint32(p, le);
+        const find = (ifd, tag) => { const n = u16(ifd); for (let i = 0; i < n; i++) { const e = ifd + 2 + i * 12; if (u16(e) === tag) return e; } return 0; };
+        const e0 = find(t + u32(t + 4), 0x8769); if (!e0) return 0; const e1 = find(t + u32(e0 + 8), 0xA405); return e1 ? u16(e1 + 8) : 0;
+      }
+      o += 2 + len;
+    }
+  } catch (e) { /* keine lesbaren Fotodaten */ }
+  return 0;
+}
 async function runAuto(silent) {
   if (!S.photo || S.sample || !window.BadAI) return false;
   const photo = S.photo;
   try {
     busy('Boden und Wände werden erkannt …');
-    const r = await BadAI.detect(photo, msg => busy(msg));
+    const r = await BadAI.detect(photo, msg => busy(msg), { f35: S.f35 || 0 });
     if (photo !== S.photo) return false;
     if (!r.ok) { busy(); if (!silent) toast('Kein Boden und keine Wand erkannt – bitte von Hand markieren'); return false; }
     const a = S.auto = { m: r.model, est: r.est, dims: { ...r.est }, floor: r.floor, wall: r.wall, floorBlob: null, wallBlob: null };
@@ -570,7 +585,7 @@ const startAuto = async () => { const ok = await runAuto(false); if (ok) { await
 $('#autoBtn').addEventListener('click', startAuto); $('#redoAuto').addEventListener('click', startAuto);
 $('#toManual').addEventListener('click', () => { if (!S.photo || S.sample) return; manualDefaults(); render(1); setStep('flaechen'); scheduleSave(); });
 
-window.S_dbg = () => S.auto ? { f: Math.round(S.auto.m.f), yh: Math.round(S.auto.m.yh), phi: Math.round(S.auto.m.phi * 180 / Math.PI), k: +S.auto.m.k.toFixed(3), mL: +S.auto.m.mL.toFixed(3), mR: +S.auto.m.mR.toFixed(3), rho: +S.auto.m.rho.toFixed(2), inl: S.auto.m.inl, n: S.auto.m.n, est: S.auto.est, surf: S.surfaces.map(s => s.auto), fb: !!S.auto.m.fallback } : null;
+window.S_dbg = () => S.auto ? { f35: S.f35 || 0, f: Math.round(S.auto.m.f), yh: Math.round(S.auto.m.yh), phi: Math.round(S.auto.m.phi * 180 / Math.PI), k: +S.auto.m.k.toFixed(3), mL: +S.auto.m.mL.toFixed(3), mR: +S.auto.m.mR.toFixed(3), rho: +S.auto.m.rho.toFixed(2), inl: S.auto.m.inl, n: S.auto.m.n, est: S.auto.est, surf: S.surfaces.map(s => s.auto), fb: !!S.auto.m.fallback } : null;
 
 /* --- Fliesen */
 function chip(label, pressed, onClick, disabled) { const b = document.createElement('button'); b.className = 'chip'; b.textContent = label; b.setAttribute('aria-pressed', !!pressed); if (disabled) b.disabled = true; b.addEventListener('click', onClick); return b; }
@@ -662,7 +677,7 @@ function loadShop() {
 const imgUrl = (src, w) => /^https:\/\//.test(src) || SHOP.base.startsWith('http://127.') ? src + (src.includes('?') ? '&' : '?') + 'width=' + w : '';
 let shopTimer = 0;
 $('#shopQ').addEventListener('input', () => { clearTimeout(shopTimer); shopTimer = setTimeout(() => runSearch($('#shopQ'), $('#shopRes'), loadShop, addShopTile, p => p.fmts.length ? p.fmts.map(f => cmTxt(f[0]) + ' × ' + cmTxt(f[1])).join(', ') + ' cm' : 'Format nicht im Namen – bitte eintragen', 'Keine Fliese mit diesem Namen im Shop gefunden.'), 220); });
-$('#furnQ').addEventListener('input', () => { clearTimeout(shopTimer); shopTimer = setTimeout(() => runSearch($('#furnQ'), $('#furnRes'), loadShopAll, addShopFurniture, p => p.type || 'Produkt aus dem Shop', 'Kein Produkt mit diesem Namen im Shop gefunden.'), 220); });
+$('#furnQ').addEventListener('input', () => { clearTimeout(shopTimer); shopTimer = setTimeout(() => runSearch($('#furnQ'), $('#furnRes'), loadShopAll, pickFurnImage, p => p.type || 'Produkt aus dem Shop', 'Kein Produkt mit diesem Namen im Shop gefunden.'), 220); });
 async function runSearch(inp, box, loader, pick, sub, none) {
   const q = inp.value.trim().toLowerCase(); box.replaceChildren();
   if (q.length < 2) { box.hidden = true; return; }
@@ -686,7 +701,7 @@ function loadShopAll() {
     try {
       for (let page = 1; page <= 12; page++) {
         const r = await fetch(`${SHOP.base}/products.json?limit=250&page=${page}`); if (!r.ok) break; const j = await r.json(); if (!j.products || !j.products.length) break;
-        for (const p of j.products) { if (!p.images || !p.images.length) continue; all.push({ id: p.id, title: String(p.title), type: String(p.product_type || ''), imgs: p.images.slice(0, 3).map(i => ({ src: String(i.src), w: i.width, h: i.height })) }); }
+        for (const p of j.products) { if (!p.images || !p.images.length) continue; all.push({ id: p.id, title: String(p.title), type: String(p.product_type || ''), imgs: p.images.slice(0, 12).map(i => ({ src: String(i.src), w: i.width, h: i.height })) }); }
         if (j.products.length < 250) break;
       }
       if (all.length) { try { localStorage.setItem('badplaner-shop-alle', JSON.stringify({ at: Date.now(), all })); } catch (e) { /* zu groß */ } }
@@ -695,19 +710,64 @@ function loadShopAll() {
     SHOP.loadingAll = null; return SHOP.all = all.length ? all : null;
   })();
 }
-async function addShopFurniture(p, btn) {
+function pickFurnImage(p) { // erst das passende Produktbild wählen (Farbe/Ansicht), am besten eines mit weißem Hintergrund
+  const box = $('#furnRes'); box.replaceChildren(); box.hidden = false;
+  const t = document.createElement('p'); t.className = 'note'; t.textContent = p.title + ' – Bild antippen. Am besten eins, auf dem nur das Möbel vor weißem Hintergrund zu sehen ist.'; box.appendChild(t);
+  const grid = document.createElement('div'); grid.className = 'mats';
+  for (const i of p.imgs) { const b = document.createElement('button'); b.className = 'mat'; const im = document.createElement('img'); im.alt = ''; im.loading = 'lazy'; im.style.aspectRatio = '1'; im.style.objectFit = 'contain'; im.style.background = '#fff'; im.src = imgUrl(i.src, 200); b.appendChild(im); b.addEventListener('click', () => addShopFurniture(p, i, b)); grid.appendChild(b); }
+  box.appendChild(grid);
+}
+function whiteBorder(c) { // Anteil fast weißer Pixel am Bildrand: hoch = freigestelltes Produktbild
+  const w = c.width, h = c.height, d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data, m = Math.max(2, Math.round(Math.min(w, h) * .02)); let n = 0, ok = 0;
+  for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) { if (x >= m && x < w - m && y >= m && y < h - m) continue; const i = (y * w + x) * 4; n++; if (d[i] > 243 && d[i + 1] > 243 && d[i + 2] > 243) ok++; }
+  return ok / n;
+}
+function cropAlpha(c) { // auf den sichtbaren Teil zuschneiden
+  const w = c.width, h = c.height, d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data; let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[(y * w + x) * 4 + 3] > 24) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (x1 < x0 || (x1 - x0 + 1) * (y1 - y0 + 1) > w * h * .97) return c;
+  const o = canvasOf(x1 - x0 + 1, y1 - y0 + 1); o.getContext('2d').drawImage(c, x0, y0, o.width, o.height, 0, 0, o.width, o.height); return o;
+}
+function furnKind(text) { // Art des Möbels -> Platz im Bad und Bildklassen für die Freistellung
+  const t = text.toLowerCase();
+  if (/spiegelschrank/.test(t)) return { slot: 'spiegel', cls: [27, 10, 35, 44] };
+  if (/spiegel/.test(t) && !/set|unterschrank/.test(t)) return { slot: 'spiegel', cls: [27] };
+  if (/\bwc\b|toilette/.test(t)) return { slot: 'wc', cls: [65] };
+  if (/wanne/.test(t) && !/dusch/.test(t)) return { slot: 'wc', cls: [37] };
+  if (/dusch/.test(t)) return { slot: 'dusche', cls: [145, 58, 147] };
+  if (/hochschrank|midischrank|seitenschrank/.test(t)) return { slot: 'waschtisch', cls: [10, 35, 44, 62] };
+  return { slot: 'waschtisch', cls: [10, 47, 70, 44, 45, 35, 99] };
+}
+async function addShopFurniture(p, im, btn) {
   if (!S.photo) return; if (btn) btn.disabled = true; busy('Lade Produktbild …');
   try {
-    const img = await new Promise((res, rej) => { const i = new Image(); i.crossOrigin = 'anonymous'; i.onload = () => res(i); i.onerror = () => rej(new Error('Bild nicht ladbar')); i.src = imgUrl(p.imgs[0].src, 1200); });
-    const c0 = canvasOf(img.width, img.height); c0.getContext('2d').drawImage(img, 0, 0); const c = removeWhiteBg(c0), blob = await new Promise(r => c.toBlob(r, 'image/png'));
-    // passende Stelle im Bad schätzen: Waschtisch/Unterschrank an die Rückwand, Spiegel darüber, WC und Dusche rechts
-    const t = (p.title + ' ' + p.type).toLowerCase(), slot = /spiegel/.test(t) && !/schrank|set/.test(t) ? 'spiegel' : /\bwc\b|toilette/.test(t) ? 'wc' : /dusch/.test(t) ? 'dusche' : 'waschtisch';
+    const img = await new Promise((res, rej) => { const i = new Image(); i.crossOrigin = 'anonymous'; i.onload = () => res(i); i.onerror = () => rej(new Error('Bild nicht ladbar')); i.src = imgUrl(im.src, 1200); });
+    const c0 = canvasOf(img.width, img.height); c0.getContext('2d').drawImage(img, 0, 0);
+    const kind = furnKind(p.title + ' ' + p.type); let c = null, how = '';
+    if (whiteBorder(c0) > .9) { c = cropAlpha(removeWhiteBg(c0)); how = 'weiss'; }
+    else if (window.BadAI) { try { c = await BadAI.cutout(c0, kind.cls, m => busy(m)); how = 'ki'; } catch (e) { c = null; } }
+    if (!c) { busy(); toast('Das Möbel ließ sich auf diesem Bild nicht freistellen – bitte ein Bild mit weißem Hintergrund wählen'); return; }
+    const blob = await new Promise(r => c.toBlob(r, 'image/png')), slot = kind.slot;
     const key = { waschtisch: 'waschtisch-eiche', spiegel: 'spiegel-led', wc: 'wc-weiss', dusche: 'dusche-schwarz' }[slot], box = SCENE && SCENE.layers[key] ? smartPlace(key, slot) : {}, extra = { blob };
     if (box.w) { const k = Math.min(box.w / c.width, box.h / c.height) * (slot === 'waschtisch' ? 1.15 : 1), w = c.width * k, h = c.height * k; Object.assign(extra, { w, h, x: box.x + (box.w - w) / 2, y: slot === 'wc' || slot === 'dusche' ? box.y + box.h - h : box.y + (box.h - h) / 2 }); }
     if (S.sample && S.slots[slot]) S.slots[slot] = null; // Demo-Modell an dieser Stelle ausblenden
     busy(); $('#furnRes').hidden = true; $('#furnQ').value = '';
-    addItem(c, p.title.replace(/\s+/g, ' ').trim().slice(0, 60), false, extra); setStep('moebel'); toast('Aus dem Shop übernommen – im Bild verschieben und Größe anpassen');
+    addItem(c, p.title.replace(/\s+/g, ' ').trim().slice(0, 60), false, extra); setStep('moebel'); toast(how === 'ki' ? 'Möbel aus dem Raumfoto herausgelöst – bitte Ränder prüfen' : 'Aus dem Shop übernommen – im Bild verschieben und Größe anpassen');
   } catch (e) { busy(); toast('Produktbild konnte nicht geladen werden'); } finally { if (btn) btn.disabled = false; }
+}
+function trimBorder(c) { // weißen Rahmen um das Fliesenbild entfernen (sonst sieht man ihn auf jeder Fliese)
+  const w = c.width, h = c.height, d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+  const white = (x0, y0, x1, y1) => { let n = 0, ok = 0; for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const i = (y * w + x) * 4; n++; if (d[i] > 246 && d[i + 1] > 246 && d[i + 2] > 246) ok++; } return ok / n > .97; };
+  let l = 0, r = w, t = 0, b = h; const mx = Math.floor(w * .35), my = Math.floor(h * .35);
+  while (l < mx && white(l, 0, l + 1, h)) l++; while (w - r < mx && white(r - 1, 0, r, h)) r--;
+  while (t < my && white(l, t, r, t + 1)) t++; while (h - b < my && white(l, b - 1, r, b)) b--;
+  if (!(l + (w - r) + t + (h - b)) || l >= mx || w - r >= mx || t >= my || h - b >= my) return c; // kein Rand oder ganz weiße Fliese
+  const pad = 2, o = canvasOf(r - l - 2 * pad, b - t - 2 * pad); o.getContext('2d').drawImage(c, l + pad, t + pad, o.width, o.height, 0, 0, o.width, o.height); return o;
+}
+function fitAspect(c, fw, fh) { // Bild mittig auf das Seitenverhältnis der Fliese zuschneiden, damit ein Bild genau eine Fliese ist
+  const ar = Math.max(fw, fh) / Math.min(fw, fh), cur = c.width / c.height; if (Math.abs(cur / ar - 1) < .015) return c;
+  let w = c.width, h = c.height; if (cur > ar) w = Math.round(h * ar); else h = Math.round(w / ar);
+  const o = canvasOf(w, h); o.getContext('2d').drawImage(c, Math.round((c.width - w) / 2), Math.round((c.height - h) / 2), w, h, 0, 0, w, h); return o;
 }
 function imgStat(c) { // mittlere Farbe und Kontrast eines Bildes, stark verkleinert
   const t = canvasOf(24, 12), g = t.getContext('2d', { willReadFrequently: true }); g.drawImage(c, 0, 0, 24, 12); const d = g.getImageData(0, 0, 24, 12).data, n = 288; let r = 0, gg = 0, b = 0, l1 = 0, l2 = 0;
@@ -718,7 +778,9 @@ async function shopImage(src) { // Bild aus dem Shop laden, lange Seite waagerec
   const img = await new Promise((res, rej) => { const i = new Image(); i.crossOrigin = 'anonymous'; i.onload = () => res(i); i.onerror = () => rej(new Error('Bild nicht ladbar')); i.src = imgUrl(src, 1600); });
   let c = canvasOf(img.width, img.height); c.getContext('2d').drawImage(img, 0, 0);
   if (c.height > c.width) { const r = canvasOf(c.height, c.width), g = r.getContext('2d'); g.translate(r.width, 0); g.rotate(Math.PI / 2); g.drawImage(c, 0, 0); c = r; }
-  c.getContext('2d').getImageData(0, 0, 1, 1); return c;
+  c.getContext('2d').getImageData(0, 0, 1, 1); c = trimBorder(c);
+  if (c.height > c.width) { const r = canvasOf(c.height, c.width), g = r.getContext('2d'); g.translate(r.width, 0); g.rotate(Math.PI / 2); g.drawImage(c, 0, 0); c = r; }
+  return c;
 }
 async function addShopTile(p, btn) {
   // Bild wählen, dessen Seitenverhältnis am besten zu einem Format passt (einzelne Fliese statt Raumbild)
@@ -728,7 +790,8 @@ async function addShopTile(p, btn) {
   try {
     const c = await shopImage(best.img.src); busy();
     const meta = { shop: true, fmts: p.fmts, faces: [] }, name = p.title.replace(/\s+/g, ' ').trim().slice(0, 60);
-    if (best.f && best.sc < .12) { // weitere Gesichter: gleiche Form und ähnliche Farbe wie das erste Bild (Raumbilder fallen dadurch heraus)
+    const sc2 = best.f ? Math.abs(Math.log((c.width / c.height) / (best.f[1] / best.f[0]))) : 9; // nach dem Entfernen des Rands neu prüfen
+    if (best.f && sc2 < .12) { // weitere Gesichter: gleiche Form und ähnliche Farbe wie das erste Bild (Raumbilder fallen dadurch heraus)
       const ar0 = c.width / c.height, s0 = imgStat(c);
       for (const i of p.imgs) {
         if (i === best.img || !i.w || !i.h || meta.faces.length >= 5) continue;
@@ -743,7 +806,7 @@ async function addShopTile(p, btn) {
       busy();
     }
     $('#shopRes').hidden = true; $('#shopQ').value = '';
-    if (best.f && best.sc < .12) { await commitTile(c, name, best.f[0], best.f[1], meta); return; }
+    if (best.f && sc2 < .12) { await commitTile(c, name, best.f[0], best.f[1], meta); return; }
     // Bild passt nicht eindeutig zu einem Format: Mitarbeiter bestätigt Name und Format
     pendingTile = c; pendingMeta = meta; $('#tilePrev').src = c.toDataURL('image/jpeg', .85); $('#tileName').value = name;
     const st = S.t[S.kind], f = best.f || [Math.min(st.fw, st.fh), Math.max(st.fw, st.fh)]; $('#tileW').value = f[0]; $('#tileH').value = f[1];
@@ -783,7 +846,7 @@ async function onTileFile(ev) {
   try {
     let c = await fileToCanvas(file, 1400);
     if (c.height > c.width) { const r = canvasOf(c.height, c.width), g = r.getContext('2d'); g.translate(r.width, 0); g.rotate(Math.PI / 2); g.drawImage(c, 0, 0); c = r; }
-    pendingTile = c; $('#tilePrev').src = c.toDataURL('image/jpeg', .85); $('#tileName').value = file.name.replace(/\.[^.]+$/, '').slice(0, 60);
+    c = trimBorder(c); pendingTile = c; $('#tilePrev').src = c.toDataURL('image/jpeg', .85); $('#tileName').value = file.name.replace(/\.[^.]+$/, '').slice(0, 60);
     const st = S.t[S.kind]; $('#tileW').value = Math.min(st.fw, st.fh); $('#tileH').value = Math.max(st.fw, st.fh);
     $('#tileDlg').showModal();
   } catch (e) { toast('Bild konnte nicht geöffnet werden'); }
@@ -797,6 +860,7 @@ $('#tileDlg').addEventListener('close', async () => {
   await commitTile(c, name, fw, fh, meta);
 });
 async function commitTile(canvas, name, fw, fh, meta) {
+  canvas = fitAspect(canvas, fw, fh); if (meta && meta.faces) meta.faces = meta.faces.map(f => fitAspect(f, fw, fh)).filter(f => f.width === canvas.width && f.height === canvas.height);
   const th = canvasOf(160, 160); th.getContext('2d').drawImage(canvas, 0, 0, 160, 160);
   const rec = { id: (meta && meta.shop ? 'shop-' : 'eigen-') + Date.now(), name, fw, fh, thumb: th.toDataURL('image/jpeg', .8), fmts: meta ? meta.fmts : null, shop: !!(meta && meta.shop) };
   const extra = meta && meta.faces ? meta.faces : [];
@@ -873,7 +937,7 @@ function removeWhiteBg(c) {
   let hasAlpha = false; for (let i = 3; i < d.length; i += 4 * 97) if (d[i] < 250) { hasAlpha = true; break; }
   if (hasAlpha) return c;
   const seen = new Uint8Array(W * H), stack = [];
-  const white = k => { const i = k * 4, r = d[i], gg = d[i + 1], b = d[i + 2]; return r > 228 && gg > 228 && b > 228 && Math.max(r, gg, b) - Math.min(r, gg, b) < 18; };
+  const white = k => { const i = k * 4, r = d[i], gg = d[i + 1], b = d[i + 2]; return r > 244 && gg > 244 && b > 244; }; // nur fast reines Weiß: weiße Möbel bleiben erhalten
   for (let x = 0; x < W; x++) { stack.push(x, (H - 1) * W + x); } for (let y = 0; y < H; y++) { stack.push(y * W, y * W + W - 1); }
   while (stack.length) { const k = stack.pop(); if (seen[k] || !white(k)) continue; seen[k] = 1; d[k * 4 + 3] = 0; const x = k % W, y = (k / W) | 0; if (x > 0) stack.push(k - 1); if (x < W - 1) stack.push(k + 1); if (y > 0) stack.push(k - W); if (y < H - 1) stack.push(k + W); }
   for (let k = 0; k < W * H; k++) if (!seen[k]) { const x = k % W, y = (k / W) | 0; if ((x > 0 && seen[k - 1]) || (x < W - 1 && seen[k + 1]) || (y > 0 && seen[k - W]) || (y < H - 1 && seen[k + W])) d[k * 4 + 3] = 140; }
@@ -1008,7 +1072,7 @@ $('#newPlan').addEventListener('click', async () => {
   try { await IDB.delS('current'); } catch (e) { /* egal */ }
   await useSample(); setStep('foto');
 });
-const VERSION_TXT = 'Prototyp 5 · Stand 28.11.2026';
+const VERSION_TXT = 'Prototyp 6 · Stand 28.11.2026';
 let installEvt = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; $('#installBtn').hidden = false; });
 $('#installBtn').addEventListener('click', async () => { if (!installEvt) return; installEvt.prompt(); try { await installEvt.userChoice; } catch (e) { /* egal */ } installEvt = null; $('#installBtn').hidden = true; });
