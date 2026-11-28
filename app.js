@@ -311,8 +311,9 @@ function drawFurniture(ctx, scale) {
     for (const it of S.items) {
       ctx.save();
       if (!it.ownShadow) { ctx.shadowColor = 'rgba(0,0,0,.28)'; ctx.shadowBlur = 24 * scale; ctx.shadowOffsetY = 10 * scale; }
-      const x = it.x * scale, y = it.y * scale, w = it.w * scale, h = it.h * scale;
-      if (it.flip) { ctx.translate(x + w, y); ctx.scale(-1, 1); ctx.drawImage(it.img, 0, 0, w, h); } else ctx.drawImage(it.img, x, y, w, h);
+      const x = it.x * scale, y = it.y * scale, w = it.w * scale, h = it.h * scale, v = itemView(it);
+      if (v) { const b = straightCanvas(it, v, scale); ctx.drawImage(b.c, b.x, b.y); }
+      else if (it.flip) { ctx.translate(x + w, y); ctx.scale(-1, 1); ctx.drawImage(it.img, 0, 0, w, h); } else ctx.drawImage(it.img, x, y, w, h);
       ctx.restore();
     }
   }
@@ -414,7 +415,7 @@ ovl.addEventListener('pointermove', ev => {
   else if (drag.type === 'scale') { const it = drag.it, nw = Math.max(30, x - it.x); it.h = it.h * nw / it.w; it.w = nw; }
   drawOverlay(); preview();
 });
-const endDrag = () => { loupe.hidden = true; if (drag) { drag = null; full(); } };
+const endDrag = () => { loupe.hidden = true; if (drag) { const it = drag.it; if (it && drag.type === 'scale' && (it.cm || it.geo || it.blob)) { const k = itemScale(it); if (k) it.cm = Math.round(it.w / k); refreshItems(); } else if (it && drag.type === 'move' && (it.cm || it.geo)) { fitItem(it); refreshItems(); } drag = null; full(); } };
 const loupe = $('#loupe'), lctx = loupe.getContext('2d');
 function showLoupe(ev, x, y) {
   const D = 150, r = D / 2 / (disp * 2.4), wr = wrap.getBoundingClientRect();
@@ -585,6 +586,7 @@ const startAuto = async () => { const ok = await runAuto(false); if (ok) { await
 $('#autoBtn').addEventListener('click', startAuto); $('#redoAuto').addEventListener('click', startAuto);
 $('#toManual').addEventListener('click', () => { if (!S.photo || S.sample) return; manualDefaults(); render(1); setStep('flaechen'); scheduleSave(); });
 
+window.S_items = () => S.items;
 window.S_dbg = () => S.auto ? { f35: S.f35 || 0, f: Math.round(S.auto.m.f), yh: Math.round(S.auto.m.yh), phi: Math.round(S.auto.m.phi * 180 / Math.PI), k: +S.auto.m.k.toFixed(3), mL: +S.auto.m.mL.toFixed(3), mR: +S.auto.m.mR.toFixed(3), rho: +S.auto.m.rho.toFixed(2), inl: S.auto.m.inl, n: S.auto.m.n, est: S.auto.est, surf: S.surfaces.map(s => s.auto), fb: !!S.auto.m.fallback } : null;
 
 /* --- Fliesen */
@@ -701,7 +703,7 @@ function loadShopAll() {
     try {
       for (let page = 1; page <= 12; page++) {
         const r = await fetch(`${SHOP.base}/products.json?limit=250&page=${page}`); if (!r.ok) break; const j = await r.json(); if (!j.products || !j.products.length) break;
-        for (const p of j.products) { if (!p.images || !p.images.length) continue; all.push({ id: p.id, title: String(p.title), type: String(p.product_type || ''), imgs: p.images.slice(0, 12).map(i => ({ src: String(i.src), w: i.width, h: i.height })) }); }
+        for (const p of j.products) { if (!p.images || !p.images.length) continue; all.push({ id: p.id, title: String(p.title), type: String(p.product_type || ''), imgs: p.images.slice(0, 12).map(i => ({ src: String(i.src), w: i.width, h: i.height })), vars: (p.variants || []).slice(0, 24).map(v => ({ t: String(v.title || ''), i: v.featured_image ? p.images.slice(0, 12).findIndex(i => i.id === v.featured_image.id) : -1 })).filter(v => v.t && v.t !== 'Default Title') }); }
         if (j.products.length < 250) break;
       }
       if (all.length) { try { localStorage.setItem('badplaner-shop-alle', JSON.stringify({ at: Date.now(), all })); } catch (e) { /* zu groß */ } }
@@ -710,11 +712,15 @@ function loadShopAll() {
     SHOP.loadingAll = null; return SHOP.all = all.length ? all : null;
   })();
 }
-function pickFurnImage(p) { // erst das passende Produktbild wählen (Farbe/Ansicht), am besten eines mit weißem Hintergrund
+function pickFurnImage(p) { // Ausführung wählen: Breite und Farbe mit dem passenden Produktbild
   const box = $('#furnRes'); box.replaceChildren(); box.hidden = false;
-  const t = document.createElement('p'); t.className = 'note'; t.textContent = p.title + ' – Bild antippen. Am besten eins, auf dem nur das Möbel vor weißem Hintergrund zu sehen ist.'; box.appendChild(t);
+  const cmOf = t => { const m = /(\d{2,3})(?:[.,]\d)?\s*cm/i.exec(t); return m ? +m[1] : 0; };
+  const fb = ((p.vars || []).find(v => v.i >= 0) || { i: 0 }).i;
+  let list = (p.vars || []).filter(v => cmOf(v.t)).map(v => ({ img: p.imgs[v.i >= 0 ? v.i : fb], cm: cmOf(v.t), label: v.t.replace(/\s*\/\s*/g, ' · ') })).filter(e => e.img).slice(0, 16);
+  const sized = list.length > 0; if (!sized) list = p.imgs.map(i => ({ img: i, cm: cmOf(p.title), label: '' }));
+  const t = document.createElement('p'); t.className = 'note'; t.textContent = p.title + (sized ? ' – Breite wählen. Das Möbel kommt in echter Größe an die Wand.' : ' – Bild antippen. Am besten eins, auf dem nur das Möbel vor weißem Hintergrund zu sehen ist.'); box.appendChild(t);
   const grid = document.createElement('div'); grid.className = 'mats';
-  for (const i of p.imgs) { const b = document.createElement('button'); b.className = 'mat'; const im = document.createElement('img'); im.alt = ''; im.loading = 'lazy'; im.style.aspectRatio = '1'; im.style.objectFit = 'contain'; im.style.background = '#fff'; im.src = imgUrl(i.src, 200); b.appendChild(im); b.addEventListener('click', () => addShopFurniture(p, i, b)); grid.appendChild(b); }
+  for (const e of list) { const b = document.createElement('button'); b.className = 'mat'; const im = document.createElement('img'); im.alt = ''; im.loading = 'lazy'; im.style.aspectRatio = '1'; im.style.objectFit = 'contain'; im.style.background = '#fff'; im.src = imgUrl(e.img.src, 200); b.appendChild(im); if (e.label) { const sp = document.createElement('span'); sp.textContent = e.label; b.appendChild(sp); } b.addEventListener('click', () => addShopFurniture(p, e, b)); grid.appendChild(b); }
   box.appendChild(grid);
 }
 function whiteBorder(c) { // Anteil fast weißer Pixel am Bildrand: hoch = freigestelltes Produktbild
@@ -730,15 +736,16 @@ function cropAlpha(c) { // auf den sichtbaren Teil zuschneiden
 }
 function furnKind(text) { // Art des Möbels -> Platz im Bad und Bildklassen für die Freistellung
   const t = text.toLowerCase();
-  if (/spiegelschrank/.test(t)) return { slot: 'spiegel', cls: [27, 10, 35, 44] };
-  if (/spiegel/.test(t) && !/set|unterschrank/.test(t)) return { slot: 'spiegel', cls: [27] };
+  if (/spiegelschrank/.test(t)) return { slot: 'spiegel', cls: [27, 10, 35, 44], dep: 14, hang: 125 };
+  if (/spiegel/.test(t) && !/set|unterschrank/.test(t)) return { slot: 'spiegel', cls: [27], dep: 3, hang: 120 };
   if (/\bwc\b|toilette/.test(t)) return { slot: 'wc', cls: [65] };
   if (/wanne/.test(t) && !/dusch/.test(t)) return { slot: 'wc', cls: [37] };
   if (/dusch/.test(t)) return { slot: 'dusche', cls: [145, 58, 147] };
-  if (/hochschrank|midischrank|seitenschrank/.test(t)) return { slot: 'waschtisch', cls: [10, 35, 44, 62] };
-  return { slot: 'waschtisch', cls: [10, 47, 70, 44, 45, 35, 99] };
+  if (/hochschrank|midischrank|seitenschrank/.test(t)) return { slot: 'waschtisch', cls: [10, 35, 44, 62], dep: 35, hang: 30 };
+  return { slot: 'waschtisch', cls: [10, 47, 70, 44, 45, 35, 99], dep: 46, hang: 35 };
 }
-async function addShopFurniture(p, im, btn) {
+async function addShopFurniture(p, pick, btn) {
+  const im = pick.img;
   if (!S.photo) return; if (btn) btn.disabled = true; busy('Lade Produktbild …');
   try {
     const img = await new Promise((res, rej) => { const i = new Image(); i.crossOrigin = 'anonymous'; i.onload = () => res(i); i.onerror = () => rej(new Error('Bild nicht ladbar')); i.src = imgUrl(im.src, 1200); });
@@ -749,10 +756,13 @@ async function addShopFurniture(p, im, btn) {
     if (!c) { busy(); toast('Das Möbel ließ sich auf diesem Bild nicht freistellen – bitte ein Bild mit weißem Hintergrund wählen'); return; }
     const blob = await new Promise(r => c.toBlob(r, 'image/png')), slot = kind.slot;
     const key = { waschtisch: 'waschtisch-eiche', spiegel: 'spiegel-led', wc: 'wc-weiss', dusche: 'dusche-schwarz' }[slot], box = SCENE && SCENE.layers[key] ? smartPlace(key, slot) : {}, extra = { blob };
-    if (box.w) { const k = Math.min(box.w / c.width, box.h / c.height) * (slot === 'waschtisch' ? 1.15 : 1), w = c.width * k, h = c.height * k; Object.assign(extra, { w, h, x: box.x + (box.w - w) / 2, y: slot === 'wc' || slot === 'dusche' ? box.y + box.h - h : box.y + (box.h - h) / 2 }); }
+    if (box.w) { const k = Math.min(box.w / c.width, box.h / c.height) * (slot === 'waschtisch' ? .8 : 1), w = c.width * k, h = c.height * k; Object.assign(extra, { w, h, x: box.x + (box.w - w) / 2, y: slot === 'wc' || slot === 'dusche' ? box.y + box.h - h : box.y + (box.h - h) / 2 }); }
+    if (kind.dep) Object.assign(extra, { geo: furnGeo(c), dep: kind.dep, cm: pick.cm || null });
     if (S.sample && S.slots[slot]) S.slots[slot] = null; // Demo-Modell an dieser Stelle ausblenden
     busy(); $('#furnRes').hidden = true; $('#furnQ').value = '';
-    addItem(c, p.title.replace(/\s+/g, ' ').trim().slice(0, 60), false, extra); setStep('moebel'); toast(how === 'ki' ? 'Möbel aus dem Raumfoto herausgelöst – bitte Ränder prüfen' : 'Aus dem Shop übernommen – im Bild verschieben und Größe anpassen');
+    addItem(c, (p.title.replace(/\s+/g, ' ').trim().slice(0, 60) + (pick.cm ? ' · ' + pick.cm + ' cm' : '')), false, extra);
+    const it = S.items[S.items.length - 1]; if (it.geo || it.cm) { fitItem(it); if (kind.hang) { hangAt(it, kind.hang); fitItem(it); } refreshItems(); drawOverlay(); full(); }
+    setStep('moebel'); toast(how === 'ki' ? 'Möbel aus dem Raumfoto herausgelöst – bitte Ränder prüfen' : it.cm ? 'In echter Größe eingesetzt (' + it.cm + ' cm breit) – an die richtige Stelle ziehen' : 'Aus dem Shop übernommen – verschieben und Breite in cm eintragen');
   } catch (e) { busy(); toast('Produktbild konnte nicht geladen werden'); } finally { if (btn) btn.disabled = false; }
 }
 function trimBorder(c) { // weißen Rahmen um das Fliesenbild entfernen (sonst sieht man ihn auf jeder Fliese)
@@ -885,6 +895,84 @@ function cropLayer(key) {
   const [x0, y0, x1, y1] = SCENE.layers[key], c = canvasOf(x1 - x0, y1 - y0);
   c.getContext('2d').drawImage(layerImg[key], x0, y0, x1 - x0, y1 - y0, 0, 0, x1 - x0, y1 - y0); return c;
 }
+/* ---------- Shop-Möbel gerade vor die Wand stellen, in echter Größe ---------- */
+function furnGeo(c) { // Produktfoto schräg von der Seite aufgenommen? -> Ecke, Vorder- und Seitenkante aus der Unterkante lesen
+  const w = c.width, h = c.height, d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data, bot = new Float32Array(w).fill(-1);
+  for (let x = 0; x < w; x++) for (let y = h - 1; y >= 0; y--) if (d[(y * w + x) * 4 + 3] > 128) { bot[x] = y; break; }
+  let x0 = 0, x1 = w - 1; while (x0 < w && bot[x0] < 0) x0++; while (x1 > x0 && bot[x1] < 0) x1--; if (x1 - x0 < 60) return null;
+  const m = Math.round((x1 - x0) * .03); x0 += m; x1 -= m;
+  const fit = (a, b) => { // Gerade durch die Unterkante, Ausreißer (Siphon, Füße) verworfen
+    let k = 0, q = 0, keep = null, err = 0, n = 0;
+    for (let it = 0; it < 3; it++) {
+      let sx = 0, sy = 0, sxx = 0, sxy = 0; n = 0;
+      for (let x = a; x <= b; x++) { if (bot[x] < 0 || (keep && !keep[x - a])) continue; n++; sx += x; sy += bot[x]; sxx += x * x; sxy += x * bot[x]; }
+      if (n < 8) return null; const den = n * sxx - sx * sx; if (!den) return null; k = (n * sxy - sx * sy) / den; q = (sy - k * sx) / n;
+      const res = []; for (let x = a; x <= b; x++) if (bot[x] >= 0) res.push(Math.abs(bot[x] - k * x - q)); const srt = [...res].sort((p, r) => p - r), lim = Math.max(1.5, srt[Math.floor(srt.length * .7)] * 2.5);
+      keep = new Uint8Array(b - a + 1); err = 0; let nk = 0; for (let x = a; x <= b; x++) if (bot[x] >= 0 && Math.abs(bot[x] - k * x - q) <= lim) { keep[x - a] = 1; err += Math.abs(bot[x] - k * x - q); nk++; } err /= Math.max(1, nk);
+    }
+    return { k, err, n };
+  };
+  let best = null; const st = Math.max(1, Math.round(w / 200)), mg = Math.round((x1 - x0) * .07);
+  for (let c0 = x0 + mg; c0 <= x1 - mg; c0 += st) { const L = fit(x0, c0), R = fit(c0, x1); if (!L || !R) continue; const e = (L.err * L.n + R.err * R.n) / (L.n + R.n); if (!best || e < best.e) best = { e, c: c0, L, R }; }
+  if (!best || best.e > Math.max(2, h * .012) || !(best.L.k > .03 && best.R.k < -.03)) return null; // keine klare Ecke: Bild ist von vorn oder zu unruhig
+  const sideR = best.c - x0 >= x1 - best.c, mf = sideR ? best.L.k : best.R.k, ms = sideR ? best.R.k : best.L.k;
+  const th = Math.min(.9, Math.max(.1, Math.atan(Math.sqrt(Math.abs(mf / ms))))); // Drehwinkel des Möbels auf dem Produktfoto
+  return { xc: best.c, side: sideR ? 'R' : 'L', mf, ms, af: Math.min(1.4, 1 / Math.cos(th)) };
+}
+function roomView() { // Fluchtpunkt in die Raumtiefe und Brennweite des Fotos
+  const PW = S.photo.width, PH = S.photo.height; let f = .75 * Math.max(PW, PH), vx = PW / 2, vy = PH * .42;
+  if (S.sample && SCENE && SCENE.camera) f = PH / 2 / Math.tan(SCENE.camera.fov * Math.PI / 360);
+  else if (S.auto) { f = S.auto.m.f; vy = S.auto.m.yh; }
+  else if (S.f35) f = S.f35 / 43.27 * Math.hypot(PW, PH);
+  const fl = S.auto ? null : S.surfaces.find(s => s.kind === 'boden');
+  if (fl) { const H = surfH(fl); let b = null; for (const k of [0, 1]) { const ww = H[6 + k]; if (Math.abs(ww) < 1e-9) continue; const p = [H[k] / ww, H[3 + k] / ww]; if (p[1] > -PH && p[1] < PH * .9 && p[0] > -PW && p[0] < 2 * PW && (!b || Math.abs(p[0] - PW / 2) < Math.abs(b[0] - PW / 2))) b = p; } if (b) { vx = b[0]; vy = b[1]; } }
+  return { f, vx, vy };
+}
+function wallScale(x, y) { // Wand unter diesem Punkt: Pixel je cm und ob sie gerade zur Kamera steht
+  for (const s of [...S.surfaces].reverse()) {
+    if (s.kind !== 'wand') continue; const H = surfH(s), Hi = inv3(H), den = (px, py) => Hi[6] * px + Hi[7] * py + Hi[8], c = apply(H, [s.w / 2, s.h / 2]);
+    if (den(x, y) * den(c[0], c[1]) <= 0) continue; const [u, v] = apply(Hi, [x, y]); if (u < 0 || u > s.w || v < -5 || v > s.h + 5) continue;
+    const p1 = apply(H, [u - 5, v]), p2 = apply(H, [u + 5, v]), ppc = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) / 10; if (!(ppc > .05 && ppc < 80)) continue;
+    return { s, H, u, v, ppc, frontal: Math.abs(p2[1] - p1[1]) < .1 * Math.abs(p2[0] - p1[0]) };
+  }
+  return null;
+}
+function depthScale(ppc, dep) { const Z = roomView().f / ppc; return Math.min(1.5, Math.max(1, Z / Math.max(40, Z - dep))); } // Vorderkante steht näher an der Kamera als die Wand
+function itemView(it) { // gerade vor die Wand stellen? nur bei schräg fotografierten Möbeln an einer Wand, die gerade zur Kamera steht
+  if (!it.geo || !S.photo) return null; const ws = wallScale(it.x + it.w / 2, it.y + it.h / 2); if (!ws || !ws.frontal) return null;
+  const { vx, vy } = roomView(); return { vx, vy, s: depthScale(ws.ppc, it.dep || 40), right: it.x + it.w / 2 < vx, ppc: ws.ppc };
+}
+function frontPx(it) { const G = it.geo; return G.side === 'R' ? G.xc : it.img.width - G.xc; }
+function itemScale(it) { // Pixel im Foto je cm Möbelbreite an der jetzigen Stelle
+  const ws = wallScale(it.x + it.w / 2, it.y + it.h / 2); if (!ws) return null; const v = itemView(it); if (v) return ws.ppc * v.s;
+  const s = it.dep ? depthScale(ws.ppc, it.dep) : 1; return it.geo ? ws.ppc * s * it.img.width / frontPx(it) / it.geo.af : ws.ppc * s;
+}
+function fitItem(it) { // Seitenverhältnis und, wenn bekannt, echte Breite herstellen; Mitte und Unterkante bleiben stehen
+  if (!it.geo && !it.cm) return; const cx = it.x + it.w / 2, by = it.y + it.h, ar = it.geo && itemView(it) ? it.img.height / (frontPx(it) * it.geo.af) : it.img.height / it.img.width, k = itemScale(it);
+  const w = Math.min(S.photo.width * 3, Math.max(20, it.cm && k ? it.cm * k : it.h / ar)); it.w = w; it.h = w * ar; it.x = cx - w / 2; it.y = by - it.h;
+}
+function hangAt(it, hcm) { // Unterkante auf übliche Höhe über dem Boden hängen
+  const ws = wallScale(it.x + it.w / 2, it.y + it.h / 2); if (!ws) return;
+  const a = apply(ws.H, [ws.u, 0])[1], b = apply(ws.H, [ws.u, ws.s.h])[1], v = a > b ? hcm : ws.s.h - hcm; if (v < 0 || v > ws.s.h) return;
+  let y = apply(ws.H, [ws.u, v])[1]; const vw = itemView(it); if (vw) y = vw.vy + (y - vw.vy) * vw.s; it.y = y - it.h;
+}
+function straightCanvas(it, v, sc) { // Vorderseite entzerrt (waagerechte Kanten, echte Breite), Seite läuft zum Fluchtpunkt
+  const key = [it.x, it.y, it.w, it.h, v.s, v.vx, v.vy, sc].map(n => n.toFixed(1)).join('|') + v.right;
+  if (it._v && it._v.key === key) return it._v;
+  const G = it.geo, W = it.img.width, Hh = it.img.height, flip = (G.side === 'R') !== v.right;
+  if (flip && !it._f) { const c = canvasOf(W, Hh), g = c.getContext('2d'); g.translate(W, 0); g.scale(-1, 1); g.drawImage(it.img, 0, 0); it._f = c; }
+  const src = flip ? it._f : it.img, xc = flip ? W - G.xc : G.xc, mf = flip ? -G.mf : G.mf, ms = flip ? -G.ms : G.ms, sg = v.right ? 1 : -1;
+  const F = sg > 0 ? xc : W - xc, Sd = W - F, kx = it.w / F, ky = it.h / Hh, Xc = sg > 0 ? it.x + it.w : it.x, q = 1 - 1 / v.s;
+  const wsd = Math.max(0, sg * (v.vx - Xc)) * q, pad = Math.ceil(Math.max(Math.abs(it.y - v.vy), Math.abs(it.y + it.h - v.vy)) * q) + 3;
+  const bx = (sg > 0 ? it.x : it.x - wsd) - 2, by = it.y - pad, c = canvasOf((it.w + wsd + 4) * sc, (it.h + 2 * pad) * sc), g = c.getContext('2d');
+  g.imageSmoothingQuality = 'high'; g.scale(sc, sc); g.translate(-bx, -by);
+  if (wsd > .8 && Sd > 2) { // Seitenfläche in schmalen Streifen, nach hinten kleiner werdend
+    const n = Math.ceil(Sd / 2);
+    for (let j = 0; j < n; j++) { const t0 = j / n, t1 = (j + 1) / n, tm = (t0 + t1) / 2, gk = 1 - tm * q, shift = -ms * sg * tm * Sd; g.drawImage(src, sg > 0 ? xc + t0 * Sd : xc - t1 * Sd, 0, Sd / n, Hh, (sg > 0 ? Xc + t0 * wsd : Xc - t1 * wsd) - .3, v.vy + (it.y + shift * ky - v.vy) * gk, wsd / n + .6, it.h * gk); }
+  }
+  g.save(); g.translate(Xc, it.y); g.transform(kx, -mf * ky, 0, ky, 0, 0); g.drawImage(src, sg > 0 ? 0 : xc, 0, F, Hh, sg > 0 ? -F : 0, 0, F, Hh); g.restore();
+  return it._v = { key, c, x: bx * sc, y: by * sc };
+}
 function addItem(img, name, ownShadow, extra) {
   const W = S.photo.width, H = S.photo.height, w = Math.min(W * .3, img.width * (W / 1600) * 1.2), h = w * img.height / img.width;
   const it = { id: 'm' + (uid++), name, img, ownShadow, x: (W - w) / 2, y: Math.max(0, (H - h) / 2), w, h, flip: false, ...(extra || {}) };
@@ -924,7 +1012,8 @@ function refreshItems() {
   const L = $('#furnItems'); L.replaceChildren();
   for (const it of S.items) {
     const el = document.createElement('div'); el.className = 'item'; el.setAttribute('aria-current', S.selItem === it.id);
-    el.innerHTML = `<b>${esc(it.name)}</b><button class="x" aria-label="Entfernen">×</button><div class="dims"><button class="btn ghost" data-a="flip">Spiegeln</button><button class="btn ghost" data-a="front">Nach vorne</button></div>`;
+    el.innerHTML = `<b>${esc(it.name)}</b><button class="x" aria-label="Entfernen">×</button><div class="dims"><button class="btn ghost" data-a="flip">Spiegeln</button><button class="btn ghost" data-a="front">Nach vorne</button>${it.cm || it.geo || it.blob ? `<label class="cmf">Breite <input type="number" inputmode="numeric" min="10" max="400" step="1" value="${it.cm || (itemScale(it) ? Math.round(it.w / itemScale(it)) : '')}" aria-label="Breite in cm"> cm</label>` : ''}</div>`;
+    const ci = el.querySelector('.cmf input'); if (ci) { ci.addEventListener('click', e => e.stopPropagation()); ci.addEventListener('change', e => { const n = +e.target.value; if (n >= 10 && n <= 400) { it.cm = Math.round(n); fitItem(it); drawOverlay(); full(); } }); }
     el.addEventListener('click', () => { S.selItem = it.id; refreshItems(); drawOverlay(); });
     el.querySelector('.x').addEventListener('click', e => { e.stopPropagation(); S.items = S.items.filter(x => x !== it); refreshItems(); full(); });
     el.querySelector('[data-a=flip]').addEventListener('click', e => { e.stopPropagation(); it.flip = !it.flip; full(); });
@@ -999,7 +1088,7 @@ $('#share').addEventListener('click', () => {
 $('#save2').addEventListener('click', async () => { if (!S.photo) return; if (!shareBlob) await prepareShare(); if (shareBlob) downloadBlob(shareBlob, fileName()); });
 
 /* --- Varianten (höchstens 3) zum Vergleichen */
-const packItems = items => items.map(i => ({ name: i.name, ownShadow: i.ownShadow, x: i.x, y: i.y, w: i.w, h: i.h, flip: i.flip, layer: i.layer || null, blob: i.blob || null }));
+const packItems = items => items.map(i => ({ name: i.name, ownShadow: i.ownShadow, x: i.x, y: i.y, w: i.w, h: i.h, flip: i.flip, layer: i.layer || null, blob: i.blob || null, geo: i.geo || null, cm: i.cm || null, dep: i.dep || 0 }));
 async function unpackItems(arr) {
   const out = [];
   for (const i of arr || []) { let img = null; if (i.layer && layerImg[i.layer]) img = cropLayer(i.layer); else if (i.blob) img = removeWhiteBg(await fileToCanvas(i.blob, 1200)); if (img) out.push({ ...i, id: 'm' + (uid++), img }); }
@@ -1026,7 +1115,7 @@ $('#addVar').addEventListener('click', () => {
   if (!resultFresh) render(1);
   const th = canvasOf(320, 200), k = Math.max(320 / resultCanvas.width, 200 / resultCanvas.height), w = resultCanvas.width * k, h = resultCanvas.height * k;
   th.getContext('2d').drawImage(resultCanvas, (320 - w) / 2, (200 - h) / 2, w, h);
-  S.variants.push({ id: 'v' + Date.now(), thumb: th.toDataURL('image/jpeg', .8), ...settingsCopy(S), items: S.items.map(i => ({ ...i })) });
+  S.variants.push({ id: 'v' + Date.now(), thumb: th.toDataURL('image/jpeg', .8), ...settingsCopy(S), items: S.items.map(i => ({ ...i, _v: null })) });
   buildVars(); scheduleSave(); toast('Variante ' + S.variants.length + ' gemerkt');
 });
 
@@ -1072,7 +1161,7 @@ $('#newPlan').addEventListener('click', async () => {
   try { await IDB.delS('current'); } catch (e) { /* egal */ }
   await useSample(); setStep('foto');
 });
-const VERSION_TXT = 'Prototyp 6 · Stand 28.11.2026';
+const VERSION_TXT = 'Prototyp 7 · Stand 28.11.2026';
 let installEvt = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; $('#installBtn').hidden = false; });
 $('#installBtn').addEventListener('click', async () => { if (!installEvt) return; installEvt.prompt(); try { await installEvt.userChoice; } catch (e) { /* egal */ } installEvt = null; $('#installBtn').hidden = true; });
