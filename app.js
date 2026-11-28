@@ -703,7 +703,7 @@ function loadShopAll() {
     try {
       for (let page = 1; page <= 12; page++) {
         const r = await fetch(`${SHOP.base}/products.json?limit=250&page=${page}`); if (!r.ok) break; const j = await r.json(); if (!j.products || !j.products.length) break;
-        for (const p of j.products) { if (!p.images || !p.images.length) continue; all.push({ id: p.id, title: String(p.title), type: String(p.product_type || ''), imgs: p.images.slice(0, 12).map(i => ({ src: String(i.src), w: i.width, h: i.height })), vars: (p.variants || []).slice(0, 24).map(v => ({ t: String(v.title || ''), i: v.featured_image ? p.images.slice(0, 12).findIndex(i => i.id === v.featured_image.id) : -1 })).filter(v => v.t && v.t !== 'Default Title') }); }
+        for (const p of j.products) { if (!p.images || !p.images.length) continue; all.push({ id: p.id, title: String(p.title), type: String(p.product_type || ''), imgs: p.images.slice(0, 12).map(i => ({ src: String(i.src), w: i.width, h: i.height })), ...shopDims(p.body_html), vars: (p.variants || []).slice(0, 24).map(v => ({ t: String(v.title || ''), i: v.featured_image ? p.images.slice(0, 12).findIndex(i => i.id === v.featured_image.id) : -1 })).filter(v => v.t && v.t !== 'Default Title') }); }
         if (j.products.length < 250) break;
       }
       if (all.length) { try { localStorage.setItem('badplaner-shop-alle', JSON.stringify({ at: Date.now(), all })); } catch (e) { /* zu groß */ } }
@@ -711,6 +711,10 @@ function loadShopAll() {
     if (!all.length) { try { const c = JSON.parse(localStorage.getItem('badplaner-shop-alle')); if (c && c.all) all.push(...c.all); } catch (e) { /* nichts gespeichert */ } }
     SHOP.loadingAll = null; return SHOP.all = all.length ? all : null;
   })();
+}
+function shopDims(html) { // Höhe und Tiefe in cm aus dem Beschreibungstext, wenn sie dort stehen
+  const t = String(html || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' '), num = re => { const m = re.exec(t); return m ? parseFloat(m[1].replace(',', '.')) : 0; };
+  return { hcm: num(/H(?:ö|oe)he[^0-9]{0,12}(\d{2,3}(?:[.,]\d)?)\s*cm/i), tcm: num(/Tiefe[^0-9]{0,12}(\d{1,3}(?:[.,]\d)?)\s*cm/i) };
 }
 function pickFurnImage(p) { // Ausführung wählen: Breite und Farbe mit dem passenden Produktbild
   const box = $('#furnRes'); box.replaceChildren(); box.hidden = false;
@@ -757,7 +761,7 @@ async function addShopFurniture(p, pick, btn) {
     const blob = await new Promise(r => c.toBlob(r, 'image/png')), slot = kind.slot;
     const key = { waschtisch: 'waschtisch-eiche', spiegel: 'spiegel-led', wc: 'wc-weiss', dusche: 'dusche-schwarz' }[slot], box = SCENE && SCENE.layers[key] ? smartPlace(key, slot) : {}, extra = { blob };
     if (box.w) { const k = Math.min(box.w / c.width, box.h / c.height) * (slot === 'waschtisch' ? .8 : 1), w = c.width * k, h = c.height * k; Object.assign(extra, { w, h, x: box.x + (box.w - w) / 2, y: slot === 'wc' || slot === 'dusche' ? box.y + box.h - h : box.y + (box.h - h) / 2 }); }
-    if (kind.dep) Object.assign(extra, { geo: furnGeo(c), dep: kind.dep, cm: pick.cm || null });
+    if (kind.dep) { const dep = p.tcm > 5 && p.tcm < 70 ? p.tcm : kind.dep, G = furnGeo(c, kind.dep < 20); Object.assign(extra, { geo: G && geoSize(G, pick.cm, dep, p.hcm), dep, cm: pick.cm || null }); }
     if (S.sample && S.slots[slot]) S.slots[slot] = null; // Demo-Modell an dieser Stelle ausblenden
     busy(); $('#furnRes').hidden = true; $('#furnQ').value = '';
     addItem(c, (p.title.replace(/\s+/g, ' ').trim().slice(0, 60) + (pick.cm ? ' · ' + pick.cm + ' cm' : '')), false, extra);
@@ -896,28 +900,43 @@ function cropLayer(key) {
   c.getContext('2d').drawImage(layerImg[key], x0, y0, x1 - x0, y1 - y0, 0, 0, x1 - x0, y1 - y0); return c;
 }
 /* ---------- Shop-Möbel gerade vor die Wand stellen, in echter Größe ---------- */
-function furnGeo(c) { // Produktfoto schräg von der Seite aufgenommen? -> Ecke, Vorder- und Seitenkante aus der Unterkante lesen
-  const w = c.width, h = c.height, d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data, bot = new Float32Array(w).fill(-1);
-  for (let x = 0; x < w; x++) for (let y = h - 1; y >= 0; y--) if (d[(y * w + x) * 4 + 3] > 128) { bot[x] = y; break; }
+function furnGeo(c, flat) { // Produktfoto schräg von der Seite aufgenommen? -> Ecke, Vorder- und Seitenkante aus dem Umriss lesen
+  const w = c.width, h = c.height, d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data, bot = new Float32Array(w).fill(-1), top = new Float32Array(w).fill(-1);
+  for (let x = 0; x < w; x++) { for (let y = h - 1; y >= 0; y--) if (d[(y * w + x) * 4 + 3] > 128) { bot[x] = y; break; } for (let y = 0; y < h; y++) if (d[(y * w + x) * 4 + 3] > 128) { top[x] = y; break; } }
   let x0 = 0, x1 = w - 1; while (x0 < w && bot[x0] < 0) x0++; while (x1 > x0 && bot[x1] < 0) x1--; if (x1 - x0 < 60) return null;
-  const m = Math.round((x1 - x0) * .03); x0 += m; x1 -= m;
-  const fit = (a, b) => { // Gerade durch die Unterkante, Ausreißer (Siphon, Füße) verworfen
+  const e0 = x0, e1 = x1, m = Math.round((x1 - x0) * .03); x0 += m; x1 -= m;
+  const fit = (a, b, arr) => { // Gerade durch die Kante, Ausreißer (Siphon, Füße, Armatur) verworfen
     let k = 0, q = 0, keep = null, err = 0, n = 0;
     for (let it = 0; it < 3; it++) {
       let sx = 0, sy = 0, sxx = 0, sxy = 0; n = 0;
-      for (let x = a; x <= b; x++) { if (bot[x] < 0 || (keep && !keep[x - a])) continue; n++; sx += x; sy += bot[x]; sxx += x * x; sxy += x * bot[x]; }
+      for (let x = a; x <= b; x++) { if (arr[x] < 0 || (keep && !keep[x - a])) continue; n++; sx += x; sy += arr[x]; sxx += x * x; sxy += x * arr[x]; }
       if (n < 8) return null; const den = n * sxx - sx * sx; if (!den) return null; k = (n * sxy - sx * sy) / den; q = (sy - k * sx) / n;
-      const res = []; for (let x = a; x <= b; x++) if (bot[x] >= 0) res.push(Math.abs(bot[x] - k * x - q)); const srt = [...res].sort((p, r) => p - r), lim = Math.max(1.5, srt[Math.floor(srt.length * .7)] * 2.5);
-      keep = new Uint8Array(b - a + 1); err = 0; let nk = 0; for (let x = a; x <= b; x++) if (bot[x] >= 0 && Math.abs(bot[x] - k * x - q) <= lim) { keep[x - a] = 1; err += Math.abs(bot[x] - k * x - q); nk++; } err /= Math.max(1, nk);
+      const res = []; for (let x = a; x <= b; x++) if (arr[x] >= 0) res.push(Math.abs(arr[x] - k * x - q)); const srt = [...res].sort((p, r) => p - r), lim = Math.max(1.5, srt[Math.floor(srt.length * .7)] * 2.5);
+      keep = new Uint8Array(b - a + 1); err = 0; let nk = 0; for (let x = a; x <= b; x++) if (arr[x] >= 0 && Math.abs(arr[x] - k * x - q) <= lim) { keep[x - a] = 1; err += Math.abs(arr[x] - k * x - q); nk++; } err /= Math.max(1, nk);
     }
-    return { k, err, n };
+    return { k, q, err, n };
   };
+  if (flat) { // Spiegel, Spiegelschrank: flaches Rechteck, schräg gesehen ein Trapez
+    const mg = Math.round((x1 - x0) * .15), B = fit(x0 + mg, x1 - mg, bot), T = fit(x0 + mg, x1 - mg, top), tol = Math.max(3, h * .012);
+    if (!B || !T || B.err > Math.max(1.5, h * .01) || T.err > Math.max(1.5, h * .01) || (Math.abs(B.k) < .02 && Math.abs(T.k) < .02)) return null;
+    const ok = x => bot[x] >= 0 && Math.abs(bot[x] - B.k * x - B.q) <= tol && Math.abs(top[x] - T.k * x - T.q) <= tol, mid = (x0 + x1) >> 1;
+    let xl = mid, xr = mid, miss = 0; for (let x = mid; x <= e1 && miss < 4; x++) { if (ok(x)) { xr = x; miss = 0; } else miss++; } miss = 0; for (let x = mid; x >= e0 && miss < 4; x--) { if (ok(x)) { xl = x; miss = 0; } else miss++; }
+    const hh = x => (B.k - T.k) * x + B.q - T.q, sideR = hh(xr) >= hh(xl), xc = sideR ? xr : xl, xe = sideR ? e1 : e0; if (xr - xl < 60 || hh(xc) < 20) return null;
+    return { flat: 1, xc, f0: sideR ? xl : xr, xe, side: sideR ? 'R' : 'L', mb: B.k, bq: B.k * xc + B.q, mt: T.k, tq: T.k * xc + T.q, st: top[xe], sb: bot[xe], af: 1 };
+  }
   let best = null; const st = Math.max(1, Math.round(w / 200)), mg = Math.round((x1 - x0) * .07);
-  for (let c0 = x0 + mg; c0 <= x1 - mg; c0 += st) { const L = fit(x0, c0), R = fit(c0, x1); if (!L || !R) continue; const e = (L.err * L.n + R.err * R.n) / (L.n + R.n); if (!best || e < best.e) best = { e, c: c0, L, R }; }
+  for (let c0 = x0 + mg; c0 <= x1 - mg; c0 += st) { const L = fit(x0, c0, bot), R = fit(c0, x1, bot); if (!L || !R) continue; const e = (L.err * L.n + R.err * R.n) / (L.n + R.n); if (!best || e < best.e) best = { e, c: c0, L, R }; }
   if (!best || best.e > Math.max(2, h * .012) || !(best.L.k > .03 && best.R.k < -.03)) return null; // keine klare Ecke: Bild ist von vorn oder zu unruhig
   const sideR = best.c - x0 >= x1 - best.c, mf = sideR ? best.L.k : best.R.k, ms = sideR ? best.R.k : best.L.k;
   const th = Math.min(.9, Math.max(.1, Math.atan(Math.sqrt(Math.abs(mf / ms))))); // Drehwinkel des Möbels auf dem Produktfoto
-  return { xc: best.c, side: sideR ? 'R' : 'L', mf, ms, af: Math.min(1.4, 1 / Math.cos(th)) };
+  const xi = (best.R.q - best.L.q) / (best.L.k - best.R.k), xc = xi > x0 + mg / 2 && xi < x1 - mg / 2 ? Math.round(xi) : best.c; // Ecke = Schnittpunkt beider Kanten
+  return { xc, f0: sideR ? e0 : e1, xe: sideR ? e1 : e0, side: sideR ? 'R' : 'L', mf, ms, af: Math.min(1.4, 1 / Math.cos(th)) };
+}
+function geoSize(G, cm, dep, hcm) { // Breite der Vorderseite entzerren: aus echter Breite und Tiefe folgt der Aufnahmewinkel
+  const F = Math.abs(G.xc - G.f0), Sd = Math.abs(G.xe - G.xc);
+  if (cm && dep && F > 0) G.af = Math.min(1.4, Math.max(1, 1 / Math.cos(Math.atan(Sd / F * cm / dep))));
+  if (G.flat && cm && hcm) G.ar = hcm / cm; // flaches Möbel: Höhe und Breite sind bekannt
+  return G;
 }
 function roomView() { // Fluchtpunkt in die Raumtiefe und Brennweite des Fotos
   const PW = S.photo.width, PH = S.photo.height; let f = .75 * Math.max(PW, PH), vx = PW / 2, vy = PH * .42;
@@ -942,13 +961,14 @@ function itemView(it) { // gerade vor die Wand stellen? nur bei schräg fotograf
   if (!it.geo || !S.photo) return null; const ws = wallScale(it.x + it.w / 2, it.y + it.h / 2); if (!ws || !ws.frontal) return null;
   const { vx, vy } = roomView(); return { vx, vy, s: depthScale(ws.ppc, it.dep || 40), right: it.x + it.w / 2 < vx, ppc: ws.ppc };
 }
-function frontPx(it) { const G = it.geo; return G.side === 'R' ? G.xc : it.img.width - G.xc; }
+function frontPx(it) { const G = it.geo; return Math.abs(G.xc - (G.f0 != null ? G.f0 : G.side === 'R' ? 0 : it.img.width)); }
+function frontAspect(it) { const G = it.geo; return G.ar || (G.flat ? G.bq - G.tq : it.img.height) / (frontPx(it) * G.af); }
 function itemScale(it) { // Pixel im Foto je cm Möbelbreite an der jetzigen Stelle
   const ws = wallScale(it.x + it.w / 2, it.y + it.h / 2); if (!ws) return null; const v = itemView(it); if (v) return ws.ppc * v.s;
   const s = it.dep ? depthScale(ws.ppc, it.dep) : 1; return it.geo ? ws.ppc * s * it.img.width / frontPx(it) / it.geo.af : ws.ppc * s;
 }
 function fitItem(it) { // Seitenverhältnis und, wenn bekannt, echte Breite herstellen; Mitte und Unterkante bleiben stehen
-  if (!it.geo && !it.cm) return; const cx = it.x + it.w / 2, by = it.y + it.h, ar = it.geo && itemView(it) ? it.img.height / (frontPx(it) * it.geo.af) : it.img.height / it.img.width, k = itemScale(it);
+  if (!it.geo && !it.cm) return; const cx = it.x + it.w / 2, by = it.y + it.h, ar = it.geo && itemView(it) ? frontAspect(it) : it.img.height / it.img.width, k = itemScale(it);
   const w = Math.min(S.photo.width * 3, Math.max(20, it.cm && k ? it.cm * k : it.h / ar)); it.w = w; it.h = w * ar; it.x = cx - w / 2; it.y = by - it.h;
 }
 function hangAt(it, hcm) { // Unterkante auf übliche Höhe über dem Boden hängen
@@ -959,18 +979,23 @@ function hangAt(it, hcm) { // Unterkante auf übliche Höhe über dem Boden hän
 function straightCanvas(it, v, sc) { // Vorderseite entzerrt (waagerechte Kanten, echte Breite), Seite läuft zum Fluchtpunkt
   const key = [it.x, it.y, it.w, it.h, v.s, v.vx, v.vy, sc].map(n => n.toFixed(1)).join('|') + v.right;
   if (it._v && it._v.key === key) return it._v;
-  const G = it.geo, W = it.img.width, Hh = it.img.height, flip = (G.side === 'R') !== v.right;
+  const G = it.geo, W = it.img.width, Hh = it.img.height, flip = (G.side === 'R') !== v.right, mx = x => flip ? W - x : x, sgn = flip ? -1 : 1;
   if (flip && !it._f) { const c = canvasOf(W, Hh), g = c.getContext('2d'); g.translate(W, 0); g.scale(-1, 1); g.drawImage(it.img, 0, 0); it._f = c; }
-  const src = flip ? it._f : it.img, xc = flip ? W - G.xc : G.xc, mf = flip ? -G.mf : G.mf, ms = flip ? -G.ms : G.ms, sg = v.right ? 1 : -1;
-  const F = sg > 0 ? xc : W - xc, Sd = W - F, kx = it.w / F, ky = it.h / Hh, Xc = sg > 0 ? it.x + it.w : it.x, q = 1 - 1 / v.s;
-  const wsd = Math.max(0, sg * (v.vx - Xc)) * q, pad = Math.ceil(Math.max(Math.abs(it.y - v.vy), Math.abs(it.y + it.h - v.vy)) * q) + 3;
+  const src = flip ? it._f : it.img, xc = mx(G.xc), f0 = mx(G.f0 != null ? G.f0 : G.side === 'R' ? 0 : W), xe = mx(G.xe != null ? G.xe : G.side === 'R' ? W : 0), sg = v.right ? 1 : -1;
+  const F = Math.abs(xc - f0), Sd = Math.abs(xe - xc), kx = it.w / F, Xc = sg > 0 ? it.x + it.w : it.x, q = 1 - 1 / v.s;
+  const wsd = Sd > 2 ? Math.max(0, sg * (v.vx - Xc)) * q : 0, pad = Math.ceil(Math.max(Math.abs(it.y - v.vy), Math.abs(it.y + it.h - v.vy)) * q) + 3;
   const bx = (sg > 0 ? it.x : it.x - wsd) - 2, by = it.y - pad, c = canvasOf((it.w + wsd + 4) * sc, (it.h + 2 * pad) * sc), g = c.getContext('2d');
   g.imageSmoothingQuality = 'high'; g.scale(sc, sc); g.translate(-bx, -by);
-  if (wsd > .8 && Sd > 2) { // Seitenfläche in schmalen Streifen, nach hinten kleiner werdend
-    const n = Math.ceil(Sd / 2);
-    for (let j = 0; j < n; j++) { const t0 = j / n, t1 = (j + 1) / n, tm = (t0 + t1) / 2, gk = 1 - tm * q, shift = -ms * sg * tm * Sd; g.drawImage(src, sg > 0 ? xc + t0 * Sd : xc - t1 * Sd, 0, Sd / n, Hh, (sg > 0 ? Xc + t0 * wsd : Xc - t1 * wsd) - .3, v.vy + (it.y + shift * ky - v.vy) * gk, wsd / n + .6, it.h * gk); }
+  const side = (n, part) => { for (let j = 0; j < n; j++) { const t0 = j / n, t1 = (j + 1) / n, tm = (t0 + t1) / 2, gk = 1 - tm * q, [sy, sh] = part(tm); g.drawImage(src, sg > 0 ? xc + t0 * Sd : xc - t1 * Sd, sy, Sd / n, sh, (sg > 0 ? Xc + t0 * wsd : Xc - t1 * wsd) - .3, v.vy + (it.y - v.vy) * gk, wsd / n + .6, it.h * gk); } };
+  if (G.flat) { // Trapez spaltenweise zum Rechteck ziehen
+    const mt = G.mt * sgn, mb = G.mb * sgn, n = Math.ceil(F / 2);
+    if (wsd > .8) side(Math.ceil(Sd / 2), t => { const yt = G.tq + (G.st - G.tq) * t, yb = G.bq + (G.sb - G.bq) * t; return [yt, Math.max(1, yb - yt)]; });
+    for (let j = 0; j < n; j++) { const X = -sg * (j + .5) / n * F, yt = G.tq + mt * X, yb = G.bq + mb * X, x = sg > 0 ? xc - (j + 1) / n * F : xc + j / n * F; g.drawImage(src, x, yt, F / n, Math.max(1, yb - yt), Xc + (x - xc) * kx - .3, it.y, kx * F / n + .6, it.h); }
+  } else {
+    const mf = G.mf * sgn, ms = G.ms * sgn, ky = it.h / Hh;
+    if (wsd > .8) { const n = Math.ceil(Sd / 2); for (let j = 0; j < n; j++) { const t0 = j / n, t1 = (j + 1) / n, tm = (t0 + t1) / 2, gk = 1 - tm * q, shift = -ms * sg * tm * Sd; g.drawImage(src, sg > 0 ? xc + t0 * Sd : xc - t1 * Sd, 0, Sd / n, Hh, (sg > 0 ? Xc + t0 * wsd : Xc - t1 * wsd) - .3, v.vy + (it.y + shift * ky - v.vy) * gk, wsd / n + .6, it.h * gk); } }
+    g.save(); g.translate(Xc, it.y); g.transform(kx, -mf * ky, 0, ky, 0, 0); g.drawImage(src, sg > 0 ? xc - F : xc, 0, F, Hh, sg > 0 ? -F : 0, 0, F, Hh); g.restore();
   }
-  g.save(); g.translate(Xc, it.y); g.transform(kx, -mf * ky, 0, ky, 0, 0); g.drawImage(src, sg > 0 ? 0 : xc, 0, F, Hh, sg > 0 ? -F : 0, 0, F, Hh); g.restore();
   return it._v = { key, c, x: bx * sc, y: by * sc };
 }
 function addItem(img, name, ownShadow, extra) {
@@ -1161,7 +1186,7 @@ $('#newPlan').addEventListener('click', async () => {
   try { await IDB.delS('current'); } catch (e) { /* egal */ }
   await useSample(); setStep('foto');
 });
-const VERSION_TXT = 'Prototyp 7 · Stand 28.11.2026';
+const VERSION_TXT = 'Prototyp 8 · Stand 28.11.2026';
 let installEvt = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; $('#installBtn').hidden = false; });
 $('#installBtn').addEventListener('click', async () => { if (!installEvt) return; installEvt.prompt(); try { await installEvt.userChoice; } catch (e) { /* egal */ } installEvt = null; $('#installBtn').hidden = true; });
