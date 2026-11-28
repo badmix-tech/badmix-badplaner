@@ -237,7 +237,7 @@ function drawSurface(out, W, H, surf, scale) {
         const T = (faces ? faces[(id >>> 19) % nf] : lv)[lvl], k = 1 << lvl; // je Fliese ein anderes Gesicht
         let tx, ty;
         if (single) {
-          let uu = R.lu + ((id >>> 3) & 255) / 255 * exL, vv = R.lv + ((id >>> 11) & 255) / 255 * exW; if (id & 1) { uu = natL - uu; vv = imgH - vv; }
+          let uu = R.lu + ((id >>> 3) & 255) / 255 * exL, vv = R.lv + ((id >>> 11) & 255) / 255 * exW; if (id & 1) uu = natL - uu; if (id & 2) vv = imgH - vv; // ein Gesicht in vier Lagen: normal, gedreht, zweimal gespiegelt
           uu = ((uu % (2 * natL)) + 2 * natL) % (2 * natL); if (uu > natL) uu = 2 * natL - uu; vv = ((vv % (2 * imgH)) + 2 * imgH) % (2 * imgH); if (vv > imgH) vv = 2 * imgH - vv;
           tx = uu * ppc; ty = vv * ppc;
         }
